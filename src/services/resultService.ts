@@ -35,7 +35,12 @@ import {
 } from '../utils/secureGrading';
 import { MOCK_QUESTIONS } from '../mock/mockData';
 
-export { checkAnswerMatch };
+import {
+  sortResultsNewestFirst,
+  reconcileExamResultsWithAssignments,
+} from '../utils/resultReconciliation';
+
+export { checkAnswerMatch, reconcileExamResultsWithAssignments };
 
 // In-memory Master Questions Cache to eliminate repeated question reads during exam
 const examMasterQuestionsCache = new Map<string, MasterQuestion[]>();
@@ -178,21 +183,7 @@ async function enrichResultsWithStudentMetadata(results: Result[]): Promise<Resu
   return results;
 }
 
-function sortResultsNewestFirst(results: Result[]): Result[] {
-  return results.sort((a, b) => {
-    const parseTime = (val: any) => {
-      if (!val) return 0;
-      if (typeof val === 'number') return val;
-      if (typeof val?.toMillis === 'function') return val.toMillis();
-      if (typeof val?.toDate === 'function') return val.toDate().getTime();
-      const d = new Date(val).getTime();
-      return isNaN(d) ? 0 : d;
-    };
-    const timeA = parseTime(a.submittedAt || a.evaluatedAt || (a as any).createdAt);
-    const timeB = parseTime(b.submittedAt || b.evaluatedAt || (b as any).createdAt);
-    return timeB - timeA;
-  });
-}
+// Reconciliation and sorting helpers are imported from ../utils/resultReconciliation
 
 export const resultService = {
   /**
@@ -285,9 +276,9 @@ export const resultService = {
                   examTitle: assignData.examTitle || examData?.title || 'Academic Examination',
                   examType: assignData.examType || examData?.type || 'exam',
                   subject: assignData.subject || examData?.subject || 'Clinical Assessment',
-                  program: assignData.program || examData?.program,
-                  semester: assignData.semester || examData?.semester,
-                  batch: assignData.batch || examData?.batch,
+                  program: assignData.program || examData?.program || '',
+                  semester: assignData.semester || examData?.semester || '',
+                  batch: assignData.batch || examData?.batch || '',
                   marks: mcqScored.obtainedMarks,
                   totalMarks: mcqScored.totalMarks || Number(assignData.totalMarks) || 100,
                   percentage: mcqScored.percentage,
@@ -743,9 +734,9 @@ export const resultService = {
       examTitle: params.examTitle || examData?.title || 'Academic Examination',
       examType: (params.examType as any) || examData?.type || 'exam',
       subject: params.subject || examData?.subject || 'Clinical Assessment',
-      program: params.program || examData?.program,
-      semester: params.semester || examData?.semester,
-      batch: params.batch || examData?.batch,
+      program: params.program || examData?.program || '',
+      semester: params.semester || examData?.semester || '',
+      batch: params.batch || examData?.batch || '',
       marks,
       totalMarks,
       percentage,

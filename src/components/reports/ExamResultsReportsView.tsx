@@ -18,7 +18,14 @@ import {
 } from '../ui';
 import { useAuth } from '../../hooks/useAuth';
 import { examService } from '../../services/examService';
-import { resultService } from '../../services/resultService';
+import {
+  resultService,
+  getMasterQuestionsForExam,
+} from '../../services/resultService';
+import {
+  reconcileExamResultsWithAssignments,
+  normalizeCohortToken,
+} from '../../utils/resultReconciliation';
 import { assignmentService } from '../../services/assignmentService';
 import { questionService } from '../../services/questionService';
 import { studentService } from '../../services/studentService';
@@ -164,9 +171,12 @@ export const ExamResultsReportsView: React.FC<ExamResultsReportsViewProps> = ({ 
           questionService.getQuestionsByExamId(selectedExamId).catch(() => []),
         ]);
 
-        const masterQs: MasterQuestion[] = (fetchedQs && fetchedQs.length > 0)
+        let masterQs: MasterQuestion[] = (fetchedQs && fetchedQs.length > 0)
           ? fetchedQs
           : (((selectedExam as any)?.questions as any[]) || []);
+        if (masterQs.length === 0) {
+          masterQs = await getMasterQuestionsForExam(selectedExamId, selectedExam).catch(() => []);
+        }
 
         // Targeted lookup for fatherName ONLY for candidates who took this exam and don't have it saved
         const currentSMap: Record<string, StudentProfile> = { ...studentsMap };
@@ -174,6 +184,11 @@ export const ExamResultsReportsView: React.FC<ExamResultsReportsViewProps> = ({ 
         resList.forEach((r) => {
           if (!r.fatherName && !currentSMap[r.studentId]) {
             missingUidSet.add(r.studentId);
+          }
+        });
+        assignList.forEach((a) => {
+          if (a.studentId && !(a as any).fatherName && !currentSMap[a.studentId]) {
+            missingUidSet.add(a.studentId);
           }
         });
 
@@ -187,9 +202,17 @@ export const ExamResultsReportsView: React.FC<ExamResultsReportsViewProps> = ({ 
           await Promise.all(fetchPromises);
         }
 
+        const reconciledResults = reconcileExamResultsWithAssignments({
+          results: resList,
+          assignments: assignList,
+          masterQuestions: masterQs,
+          exam: selectedExam,
+          studentsMap: currentSMap,
+        });
+
         // Cache the combined response in memory
         reportsDataCache.set(selectedExamId, {
-          results: resList,
+          results: reconciledResults,
           assignments: assignList,
           masterQuestions: masterQs,
           studentsMap: currentSMap,
@@ -197,12 +220,12 @@ export const ExamResultsReportsView: React.FC<ExamResultsReportsViewProps> = ({ 
         });
 
         if (isMounted) {
-          setResults(resList);
+          setResults(reconciledResults);
           setAssignments(assignList);
           setMasterQuestions(masterQs);
           setStudentsMap(currentSMap);
-          if (resList.length > 0) {
-            setSelectedStudentResult(resList[0]);
+          if (reconciledResults.length > 0) {
+            setSelectedStudentResult(reconciledResults[0]);
           } else {
             setSelectedStudentResult(null);
           }
@@ -291,12 +314,20 @@ export const ExamResultsReportsView: React.FC<ExamResultsReportsViewProps> = ({ 
   const filteredResults = useMemo(() => {
     return results.filter((r) => {
       // Semester filter
-      if (semesterFilter !== 'all' && (r.semester || selectedExam?.semester || '') !== semesterFilter) {
-        return false;
+      if (semesterFilter !== 'all') {
+        const resultSem = normalizeCohortToken(r.semester || selectedExam?.semester || '');
+        const filterSem = normalizeCohortToken(semesterFilter);
+        if (resultSem !== filterSem) {
+          return false;
+        }
       }
       // Batch filter
-      if (batchFilter !== 'all' && (r.batch || selectedExam?.batch || '') !== batchFilter) {
-        return false;
+      if (batchFilter !== 'all') {
+        const resultBatch = normalizeCohortToken(r.batch || selectedExam?.batch || '');
+        const filterBatch = normalizeCohortToken(batchFilter);
+        if (resultBatch !== filterBatch) {
+          return false;
+        }
       }
       // Search query (Student Name, KMU ID, Subject)
       if (searchQuery.trim()) {
