@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { doc, onSnapshot, serverTimestamp } from 'firebase/firestore';
 import { db } from '../../firebase/firestore';
 import {
   SearchBar,
@@ -25,11 +25,25 @@ import { WrittenQuestionsSection } from '../../components/student/WrittenQuestio
 import type { Exam } from '../../types/exam';
 import type { Question } from '../../types/question';
 import type { StudentWrittenQuestion, StudentWrittenAnswer } from '../../types/writtenQuestion';
-import { formatPakistanDateTime } from '../../utils/dateTime';
+import {
+  formatPakistanDateTime,
+  compareStudentPortalExams,
+} from '../../utils/dateTime';
 import { checkStudentExamEligibility } from '../../utils/examEligibility';
 import { SecretExamCodeModal } from '../../components/student/SecretExamCodeModal';
 import { examCodeService } from '../../services/examCodeService';
 import { prepareStudentQuestions } from '../../utils/shuffle';
+import {
+  computeRemainingSecondsWithElapsed,
+  shouldTriggerTabSwitchLock,
+  TAB_SWITCH_LOCK_REASON,
+} from '../../utils/examLockUtils';
+import {
+  buildNormalizedMcqAnswers,
+  isAssignmentAlreadySubmitted,
+  isValidSelectedAnswer,
+  remapRestoredAnswersToSessionOrder,
+} from '../../utils/examAnswerNormalization';
 
 export const StudentExamsPage: React.FC = () => {
   const { currentUser, userProfile, studentProfile } = useAuth();
@@ -45,6 +59,9 @@ export const StudentExamsPage: React.FC = () => {
   const currentQuestionIndexRef = useRef(0);
   const activeExamSectionRef = useRef<'mcq' | 'written'>('mcq');
   const flaggedQuestionsRef = useRef<Record<number, boolean>>({});
+  const isExamLockedRef = useRef(false);
+  const isLockingTabSwitchRef = useRef(false);
+  const examQuestionsRef = useRef<Omit<Question, 'correctAnswer' | 'explanation'>[]>([]);
 
   const [exams, setExams] = useState<Exam[]>([]);
   const [activeTab, setActiveTab] = useState('all');
@@ -118,6 +135,8 @@ export const StudentExamsPage: React.FC = () => {
         timeLeftSeconds,
         flaggedQuestions,
         tabSwitchCount,
+        isLocked: isExamLockedRef.current,
+        lockReason: examLockReason || undefined,
         shuffledQuestionIds: examQuestions.map((q) => q.id),
         lastSavedAt: Date.now(),
       };
@@ -159,60 +178,85 @@ export const StudentExamsPage: React.FC = () => {
       alert('Examination Security: Back navigation is disabled during an active examination. Please finish and submit your paper.');
     };
 
-    // Detect tab switching or window blur: Save state immediately & show security modal (Requirement #1)
+    // Detect tab switching or window minimization: immediately lock exam & persist 1 write
     const handleVisibilityChange = async () => {
-      if (document.hidden && takingExam && !examSubmitted && currentUser) {
-        const nextCount = tabSwitchCount + 1;
-        setTabSwitchCount(nextCount);
+      if (
+        !currentUser ||
+        !takingExam ||
+        !shouldTriggerTabSwitchLock({
+          isTakingExam: Boolean(takingExam),
+          isSubmitted: examSubmitted,
+          isSubmitting: isSubmittingRef.current,
+          isExamLocked: isExamLockedRef.current,
+          isLocking: isLockingTabSwitchRef.current,
+          documentHidden: document.hidden,
+        })
+      ) {
+        return;
+      }
 
-        const progressData = {
+      isLockingTabSwitchRef.current = true;
+      isExamLockedRef.current = true;
+      const nextCount = tabSwitchCountRef.current + 1;
+      tabSwitchCountRef.current = nextCount;
+
+      setIsExamLocked(true);
+      setExamLockReason(TAB_SWITCH_LOCK_REASON);
+      setTabSwitchCount(nextCount);
+      setTabSwitchAlertOpen(false);
+      setShowSubmitConfirm(false);
+      setShowIncompleteAlert(false);
+
+      const progressData = {
+        examId: takingExam.id,
+        studentId: currentUser.uid,
+        selectedAnswers: selectedAnswersRef.current,
+        writtenAnswers: writtenAnswersRef.current,
+        currentQuestionIndex: currentQuestionIndexRef.current,
+        timeLeftSeconds: timeLeftSecondsRef.current,
+        activeExamSection: activeExamSectionRef.current,
+        flaggedQuestions: flaggedQuestionsRef.current,
+        shuffledQuestionIds: examQuestionsRef.current.map((q) => q.id),
+        tabSwitchCount: nextCount,
+        isLocked: true,
+        lockReason: TAB_SWITCH_LOCK_REASON,
+        lastSavedAt: Date.now(),
+      };
+
+      try {
+        localStorage.setItem(
+          `rcns_exam_progress_${currentUser.uid}_${takingExam.id}`,
+          JSON.stringify(progressData)
+        );
+      } catch {
+        // ignore
+      }
+
+      try {
+        const mcqsDone = Object.keys(selectedAnswersRef.current).length;
+        const writtenDone = Object.values(writtenAnswersRef.current).filter(
+          (a) => a && a.answerText && a.answerText.trim().length > 0
+        ).length;
+
+        await assignmentService.lockOnTabSwitch({
           examId: takingExam.id,
           studentId: currentUser.uid,
-          selectedAnswers: selectedAnswersRef.current,
+          tabSwitchCount: nextCount,
+          answers: selectedAnswersRef.current,
+          answersCount: mcqsDone,
           writtenAnswers: writtenAnswersRef.current,
+          writtenAnswersCount: writtenDone,
           currentQuestionIndex: currentQuestionIndexRef.current,
           timeLeftSeconds: timeLeftSecondsRef.current,
           activeExamSection: activeExamSectionRef.current,
           flaggedQuestions: flaggedQuestionsRef.current,
-          tabSwitchCount: nextCount,
-          lastSavedAt: Date.now(),
-        };
-
-        try {
-          localStorage.setItem(
-            `rcns_exam_progress_${currentUser.uid}_${takingExam.id}`,
-            JSON.stringify(progressData)
-          );
-        } catch {
-          // ignore
-        }
-
-        try {
-          await assignmentService.recordCandidateHeartbeat({
-            examId: takingExam.id,
-            studentId: currentUser.uid,
-            studentName: userProfile?.name || studentProfile?.name,
-            kmuRegistrationNo: studentProfile?.kmuRegistrationNo,
-            answersCount: Object.keys(selectedAnswersRef.current).length,
-            tabSwitchCount: nextCount,
-            answers: selectedAnswersRef.current,
-            writtenAnswers: writtenAnswersRef.current,
-            currentQuestionIndex: currentQuestionIndexRef.current,
-            timeLeftSeconds: timeLeftSecondsRef.current,
-            activeExamSection: activeExamSectionRef.current,
-            flaggedQuestions: flaggedQuestionsRef.current,
-            batch: studentProfile?.batch || takingExam.batch,
-            semester: studentProfile?.semester || takingExam.semester,
-            program: studentProfile?.program || takingExam.program,
-            examTitle: takingExam.title,
-            examType: takingExam.type,
-            subject: takingExam.subject,
-          });
-        } catch {
-          // best-effort
-        }
-
-        setTabSwitchAlertOpen(true);
+          shuffledQuestionIds: examQuestionsRef.current.map((q) => q.id),
+          reason: TAB_SWITCH_LOCK_REASON,
+        });
+      } catch {
+        // best-effort; local locked state and Firestore rule keep attempt protected
+      } finally {
+        isLockingTabSwitchRef.current = false;
       }
     };
 
@@ -367,21 +411,9 @@ export const StudentExamsPage: React.FC = () => {
 
       return true;
     })
-    .sort((a, b) => {
-      const getMillis = (val: any) => {
-        if (!val) return 0;
-        if (typeof val === 'number') return val;
-        if (typeof val?.toMillis === 'function') return val.toMillis();
-        if (typeof val?.toDate === 'function') return val.toDate().getTime();
-        const d = new Date(val).getTime();
-        return isNaN(d) ? 0 : d;
-      };
-      const timeA = getMillis((a as any).assignedAt || a.createdAt || a.updatedAt || a.startAt);
-      const timeB = getMillis((b as any).assignedAt || b.createdAt || b.updatedAt || b.startAt);
-      return timeB - timeA;
-    });
+    .sort(compareStudentPortalExams);
 
-  // Countdown timer for taking exam - stops immediately during submission and avoids double-firing
+  // Countdown timer for taking exam - stops immediately during submission and never auto-submits while locked
   useEffect(() => {
     let timer: NodeJS.Timeout | null = null;
     if (takingExam && !examSubmitted && !isSubmitting && timeLeftSeconds > 0) {
@@ -389,9 +421,9 @@ export const StudentExamsPage: React.FC = () => {
         setTimeLeftSeconds((prev) => {
           if (prev <= 1) {
             if (timer) clearInterval(timer);
-            // Trigger automatic submission outside state updater callback
+            // Trigger automatic submission only if attempt is NOT locked
             setTimeout(() => {
-              if (!hasSubmittedRef.current && !isSubmittingRef.current) {
+              if (!hasSubmittedRef.current && !isSubmittingRef.current && !isExamLockedRef.current) {
                 handleFinalSubmit(true);
               }
             }, 0);
@@ -406,7 +438,7 @@ export const StudentExamsPage: React.FC = () => {
     };
   }, [takingExam?.id, examSubmitted, isSubmitting, timeLeftSeconds > 0]);
 
-  // Real-time Invigilator Lock Listener (Feature 3: Teacher-Controlled Exam Lock for Misbehavior)
+  // Real-time Invigilator & Tab-Switch Lock Listener
   useEffect(() => {
     if (!takingExam || examSubmitted || !currentUser) return;
     const assignmentId = `${takingExam.id}_${currentUser.uid}`;
@@ -418,11 +450,27 @@ export const StudentExamsPage: React.FC = () => {
         if (docSnap.exists()) {
           const data = docSnap.data();
           if (data.isLocked === true) {
+            isExamLockedRef.current = true;
             setIsExamLocked(true);
-            setExamLockReason(data.lockReason || 'Suspected academic irregularity or invigilator discretion');
-          } else {
+            setExamLockReason(data.lockReason || TAB_SWITCH_LOCK_REASON);
+          } else if (!isLockingTabSwitchRef.current) {
+            isExamLockedRef.current = false;
             setIsExamLocked(false);
             setExamLockReason(null);
+            // Sync unlocked state into localStorage so page refresh remains unlocked after teacher resume
+            try {
+              const localKey = `rcns_exam_progress_${currentUser.uid}_${takingExam.id}`;
+              const localStr = localStorage.getItem(localKey);
+              if (localStr) {
+                const parsed = JSON.parse(localStr);
+                if (parsed?.isLocked) {
+                  localStorage.setItem(
+                    localKey,
+                    JSON.stringify({ ...parsed, isLocked: false, lockReason: undefined })
+                  );
+                }
+              }
+            } catch {}
           }
         }
       },
@@ -459,7 +507,14 @@ export const StudentExamsPage: React.FC = () => {
       try {
         const assign = await assignmentService.getAssignmentById(`${exam.id}_${activeUid}`);
         if (assign) {
-          if (assign.status === 'submitted' || assign.status === 'graded') {
+          if (isAssignmentAlreadySubmitted(assign)) {
+            setExams((prev) =>
+              prev.map((e) =>
+                e.id === exam.id
+                  ? { ...e, assignmentStatus: assign.status === 'graded' ? 'graded' : 'submitted' }
+                  : e
+              )
+            );
             alert('Institutional Notice: You have already completed and submitted this examination.');
             return;
           }
@@ -550,17 +605,22 @@ export const StudentExamsPage: React.FC = () => {
             if (parsed.activeExamSection) savedSection = parsed.activeExamSection;
             if (parsed.flaggedQuestions) savedFlags = parsed.flaggedQuestions;
             if (parsed.tabSwitchCount) savedSwitches = Number(parsed.tabSwitchCount) || 0;
+            if (parsed.isLocked === true) {
+              isLockedAttempt = true;
+              initialLockReason = parsed.lockReason || TAB_SWITCH_LOCK_REASON;
+            }
           }
         }
       } catch {
         // ignore
       }
 
-      // Step B: Inspect Firestore candidate assignment document
+      // Step B: Inspect Firestore candidate assignment document (authoritative lock & timer state)
       try {
         const assign = await assignmentService.getAssignmentById(`${exam.id}_${activeUid}`);
         if (assign) {
-          if (assign.status === 'submitted' || assign.status === 'graded') {
+          if (isAssignmentAlreadySubmitted(assign)) {
+            setTakingExam(null);
             alert('Institutional Notice: You have already completed and submitted this examination.');
             return;
           }
@@ -599,9 +659,32 @@ export const StudentExamsPage: React.FC = () => {
           if (assign.tabSwitchCount !== undefined) {
             savedSwitches = Math.max(savedSwitches, Number(assign.tabSwitchCount) || 0);
           }
+
           if (assign.isLocked === true) {
             isLockedAttempt = true;
-            initialLockReason = assign.lockReason || 'Suspected academic irregularity or invigilator discretion';
+            initialLockReason = assign.lockReason || TAB_SWITCH_LOCK_REASON;
+          } else if (assign.isLocked === false) {
+            // Authoritatively unlocked by teacher
+            isLockedAttempt = false;
+            initialLockReason = null;
+          }
+
+          // Enforce wall-clock timer continuity using startedAt and exam.endAt (never grants extra time)
+          savedTime = computeRemainingSecondsWithElapsed({
+            durationMinutes: exam.duration,
+            savedTimeLeftSeconds: savedTime,
+            startedAt: assign.startedAt,
+            endAt: exam.endAt,
+          });
+
+          // Record startedAt once if the attempt has not yet recorded start timestamp
+          if (!assign.startedAt && !isLockedAttempt) {
+            assignmentService
+              .updateAssignmentProgress(`${exam.id}_${activeUid}`, {
+                startedAt: serverTimestamp() as any,
+                status: 'started',
+              })
+              .catch(() => {});
           }
         }
       } catch (checkErr) {
@@ -609,6 +692,9 @@ export const StudentExamsPage: React.FC = () => {
       }
     }
 
+    isExamLockedRef.current = isLockedAttempt;
+    tabSwitchCountRef.current = savedSwitches;
+    timeLeftSecondsRef.current = savedTime;
     setTakingExam(exam);
     setIsExamLocked(isLockedAttempt);
     setExamLockReason(initialLockReason);
@@ -651,6 +737,12 @@ export const StudentExamsPage: React.FC = () => {
         savedQuestionOrder,
         exam.shuffleQuestions !== false
       );
+      if (Object.keys(savedAnswers).length > 0 && questions.length > 0) {
+        const remapped = remapRestoredAnswersToSessionOrder(questions, savedAnswers);
+        setSelectedAnswers(remapped);
+        selectedAnswersRef.current = remapped;
+      }
+      examQuestionsRef.current = questions;
       setExamQuestions(questions);
       setWrittenQuestions(wQuestions);
 
@@ -773,9 +865,13 @@ export const StudentExamsPage: React.FC = () => {
 
   const handleClearAnswer = () => {
     if (isExamLocked) return;
+    const currentQ = examQuestions[currentQuestionIndex];
     setSelectedAnswers((prev) => {
       const copy = { ...prev };
       delete copy[currentQuestionIndex];
+      if (currentQ?.id) {
+        delete copy[currentQ.id];
+      }
       selectedAnswersRef.current = copy;
       if (currentUser && takingExam) {
         try {
@@ -839,7 +935,9 @@ export const StudentExamsPage: React.FC = () => {
     currentQuestionIndexRef.current = currentQuestionIndex;
     activeExamSectionRef.current = activeExamSection;
     flaggedQuestionsRef.current = flaggedQuestions;
-  }, [writtenAnswers, timeLeftSeconds, tabSwitchCount, currentQuestionIndex, activeExamSection, flaggedQuestions]);
+    isExamLockedRef.current = isExamLocked;
+    examQuestionsRef.current = examQuestions;
+  }, [writtenAnswers, timeLeftSeconds, tabSwitchCount, currentQuestionIndex, activeExamSection, flaggedQuestions, isExamLocked, examQuestions]);
 
   const handleFinalSubmit = async (forceOnTimeout = false) => {
     const activeUser = currentUser || auth.currentUser;
@@ -851,8 +949,8 @@ export const StudentExamsPage: React.FC = () => {
       forceOnTimeout,
     });
 
-    if (isSubmittingRef.current || hasSubmittedRef.current || !takingExam || !activeUser) {
-      console.warn('[handleFinalSubmit] Submission cancelled due to state guard');
+    if (isSubmittingRef.current || hasSubmittedRef.current || isExamLockedRef.current || isExamLocked || !takingExam || !activeUser) {
+      console.warn('[handleFinalSubmit] Submission cancelled due to state or lock guard');
       return;
     }
 
@@ -926,55 +1024,11 @@ export const StudentExamsPage: React.FC = () => {
         // best-effort
       }
 
-      // Normalize MCQ answers: map each answered question under all candidate keys for robust grading
-      const normalizedMcqAnswers: Record<string, any> = {};
-      let totalAttemptedMcqs = 0;
-      examQuestions.forEach((q, idx) => {
-        const valIdx = finalSelected[idx];
-        const valId = q.id ? finalSelected[q.id] : undefined;
-        const chosenVal =
-          valIdx !== undefined && valIdx !== -1 && String(valIdx) !== '-1'
-            ? valIdx
-            : valId !== undefined && valId !== -1 && String(valId) !== '-1'
-            ? valId
-            : undefined;
-
-        if (chosenVal !== undefined) {
-          totalAttemptedMcqs++;
-          // 1. Primary candidate key: question ID
-          if (q.id) {
-            normalizedMcqAnswers[q.id] = chosenVal;
-          }
-
-          // 2. Original master position index (0-based and 1-based)
-          const origIdx =
-            (q as any).originalIndex !== undefined
-              ? (q as any).originalIndex
-              : q.order !== undefined
-              ? q.order - 1
-              : idx;
-
-          normalizedMcqAnswers[origIdx] = chosenVal;
-          normalizedMcqAnswers[String(origIdx)] = chosenVal;
-          normalizedMcqAnswers[origIdx + 1] = chosenVal;
-          normalizedMcqAnswers[String(origIdx + 1)] = chosenVal;
-          normalizedMcqAnswers[`q-${origIdx + 1}`] = chosenVal;
-          normalizedMcqAnswers[`q${origIdx + 1}`] = chosenVal;
-
-          // 3. Original master order (1-based and 0-based)
-          if (q.order !== undefined) {
-            normalizedMcqAnswers[q.order] = chosenVal;
-            normalizedMcqAnswers[String(q.order)] = chosenVal;
-            normalizedMcqAnswers[`q-${q.order}`] = chosenVal;
-            normalizedMcqAnswers[`q${q.order}`] = chosenVal;
-            normalizedMcqAnswers[q.order - 1] = chosenVal;
-            normalizedMcqAnswers[String(q.order - 1)] = chosenVal;
-          }
-        }
-      });
-
-      // Calculate accurate answered questions count (exactly the number of attempted questions)
-      const answeredCount = totalAttemptedMcqs;
+      // Normalize MCQ answers prioritizing stable q.id first and avoiding overlapping numeric keys
+      const { normalizedMcqAnswers, answeredCount } = buildNormalizedMcqAnswers(
+        examQuestions,
+        finalSelected
+      );
 
       const writtenAnsweredCount = Object.values(finalWritten).filter(
         (a) => a && a.answerText && a.answerText.trim().length > 0
@@ -982,7 +1036,7 @@ export const StudentExamsPage: React.FC = () => {
 
       const result = await resultService.submitExamAttempt({
         studentId: activeUser.uid,
-        studentName: userProfile?.name || studentProfile?.name || 'Student Candidate',
+        studentName: studentProfile?.name || userProfile?.name || 'Student Candidate',
         kmuRegistrationNo: studentProfile?.kmuRegistrationNo || (userProfile as any)?.kmuRegistrationNo || '',
         fatherName: studentProfile?.fatherName || (userProfile as any)?.fatherName || '',
         examId: takingExam.id,
@@ -1023,9 +1077,13 @@ export const StudentExamsPage: React.FC = () => {
         incorrectCount: result.incorrectMCQs,
       });
 
-      // Update local exam status to completed
+      // Update local exam status to completed & submitted so dashboard never allows re-entry
       setExams((prev) =>
-        prev.map((e) => (e.id === takingExam.id ? { ...e, status: 'completed' } : e))
+        prev.map((e) =>
+          e.id === takingExam.id
+            ? { ...e, status: 'completed', assignmentStatus: 'submitted' }
+            : e
+        )
       );
     } catch (err: any) {
       console.error('Error submitting exam:', err);
@@ -1060,10 +1118,7 @@ export const StudentExamsPage: React.FC = () => {
   const isQuestionAnswered = (idx: number, qId?: string) => {
     const byIdx = selectedAnswers[idx];
     const byId = qId ? selectedAnswers[qId] : undefined;
-    return (
-      (byIdx !== undefined && byIdx !== null && byIdx !== -1 && String(byIdx) !== '-1') ||
-      (byId !== undefined && byId !== null && byId !== -1 && String(byId) !== '-1')
-    );
+    return isValidSelectedAnswer(byId) || isValidSelectedAnswer(byIdx);
   };
 
   const answeredCount = currentExamQuestions.filter(
@@ -1296,18 +1351,29 @@ export const StudentExamsPage: React.FC = () => {
                   </div>
 
                   {isAvailable && (
-                    <Button
-                      variant="primary"
-                      fullWidth
-                      onClick={() => handleStartExam(exam)}
-                      style={{ backgroundColor: '#0f2744' }}
-                    >
-                      {currentUser &&
-                      ((exam as any).assignmentStatus === 'started' ||
-                        localStorage.getItem(`rcns_exam_progress_${currentUser.uid}_${exam.id}`))
-                        ? 'Resume Examination Now →'
-                        : 'Start Examination Now →'}
-                    </Button>
+                    (exam as any).assignmentStatus === 'submitted' ||
+                    (exam as any).assignmentStatus === 'graded' ? (
+                      <Button
+                        variant="secondary"
+                        fullWidth
+                        onClick={() => navigate('/student/results')}
+                      >
+                        Examination Submitted • View Result
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="primary"
+                        fullWidth
+                        onClick={() => handleStartExam(exam)}
+                        style={{ backgroundColor: '#0f2744' }}
+                      >
+                        {currentUser &&
+                        ((exam as any).assignmentStatus === 'started' ||
+                          localStorage.getItem(`rcns_exam_progress_${currentUser.uid}_${exam.id}`))
+                          ? 'Resume Examination Now →'
+                          : 'Start Examination Now →'}
+                      </Button>
+                    )
                   )}
 
                   {isScheduled && (
@@ -1401,7 +1467,7 @@ export const StudentExamsPage: React.FC = () => {
                 </div>
 
                 <h2 style={{ fontSize: '1.35rem', fontWeight: 800, color: '#1e293b', margin: '0 0 0.75rem', lineHeight: 1.35 }}>
-                  Your examination has been temporarily locked by the invigilator. Please contact your teacher.
+                  Examination Locked — Teacher Authorization Required
                 </h2>
 
                 {examLockReason && (
@@ -1419,7 +1485,7 @@ export const StudentExamsPage: React.FC = () => {
                     }}
                   >
                     <span style={{ textTransform: 'uppercase', fontSize: '0.72rem', display: 'block', color: '#b91c1c', fontWeight: 700 }}>
-                      Invigilator Stated Reason:
+                      Lock Reason:
                     </span>
                     {examLockReason}
                   </div>
@@ -1440,11 +1506,14 @@ export const StudentExamsPage: React.FC = () => {
                   <div style={{ fontWeight: 700, color: '#dc2626', marginBottom: '0.25rem' }}>
                     ⏱ Official Examination Timer Continues: {formatTimer(timeLeftSeconds)} remaining
                   </div>
-                  All previously selected answers are securely recorded and preserved. Answering questions, changing answers, and flagging are disabled while this lock is active.
+                  <div style={{ fontWeight: 700, color: '#059669', marginBottom: '0.35rem' }}>
+                    ✓ Preserved Responses: {answeredCount + Object.values(writtenAnswers).filter((a) => a.answerText && a.answerText.trim()).length} saved
+                  </div>
+                  Answering and submission are disabled until your teacher authorizes resumption of this same attempt.
                 </div>
 
                 <div style={{ fontSize: '0.78rem', color: '#64748b', fontStyle: 'italic' }}>
-                  Do not refresh or close the browser. Once authorized by your teacher, your examination session and remaining time will be immediately restored.
+                  Refreshing or reopening the browser cannot bypass this lock. Once your teacher clicks &ldquo;Resume Exam&rdquo;, your session will automatically continue.
                 </div>
               </div>
             </div>

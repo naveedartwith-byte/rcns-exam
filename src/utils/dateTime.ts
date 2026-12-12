@@ -249,3 +249,59 @@ export function validateSchedule(
 
   return null;
 }
+
+/**
+ * Sorts upcoming ('scheduled') exams chronologically by scheduled start date & time
+ * (nearest upcoming exam first), with consistent secondary ordering when start times match.
+ */
+export function compareUpcomingExamsByStartAt(a: Exam, b: Exam): number {
+  const startA = parseDateToMillis(a.startAt);
+  const startB = parseDateToMillis(b.startAt);
+
+  if (startA !== null && startB !== null && startA !== startB) {
+    return startA - startB;
+  }
+  if (startA !== null && startB === null) return -1;
+  if (startA === null && startB !== null) return 1;
+
+  const titleCmp = (a.title || '').localeCompare(b.title || '', undefined, {
+    numeric: true,
+    sensitivity: 'base',
+  });
+  if (titleCmp !== 0) return titleCmp;
+
+  return (a.id || '').localeCompare(b.id || '');
+}
+
+/**
+ * Sorts exams for the Student Portal:
+ * - Active exams first, then Scheduled (Upcoming), then Completed
+ * - Scheduled/Upcoming exams sorted strictly by ascending scheduled start date & time
+ * - Active & Completed exams retain newest-first ordering
+ */
+export function compareStudentPortalExams(a: Exam, b: Exam): number {
+  const statusOrder: Record<string, number> = { active: 1, scheduled: 2, completed: 3 };
+  const statusA = getEffectiveExamStatus(a);
+  const statusB = getEffectiveExamStatus(b);
+  const rankA = statusOrder[statusA] || 4;
+  const rankB = statusOrder[statusB] || 4;
+
+  if (rankA !== rankB) {
+    return rankA - rankB;
+  }
+
+  if (statusA === 'scheduled' && statusB === 'scheduled') {
+    return compareUpcomingExamsByStartAt(a, b);
+  }
+
+  const timeA = parseDateToMillis((a as any).assignedAt || a.createdAt || a.updatedAt || a.startAt) || 0;
+  const timeB = parseDateToMillis((b as any).assignedAt || b.createdAt || b.updatedAt || b.startAt) || 0;
+  if (timeB !== timeA) {
+    return timeB - timeA;
+  }
+
+  return (a.title || '').localeCompare(b.title || '', undefined, {
+    numeric: true,
+    sensitivity: 'base',
+  });
+}

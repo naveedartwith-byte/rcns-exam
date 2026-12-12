@@ -10,6 +10,7 @@ import { db } from '../firebase/firestore';
 import { functions } from '../firebase/functions';
 import type { ExamSecret, VerifyExamCodePayload, VerifyExamCodeResult } from '../types/examSecret';
 import { examService } from './examService';
+import { isAssignmentAlreadySubmitted } from '../utils/examAnswerNormalization';
 
 /**
  * Institutional Examination Code Service
@@ -370,23 +371,35 @@ export const examCodeService = {
     }
 
     // 5. Success! Clear rate limit and update assignment with codeVerified: true
+    // First ensure already-submitted attempts cannot be re-entered or have startedAt reset.
+    const assignRef = doc(db, 'assignments', attemptId);
+    const existingAssignSnap = await getDoc(assignRef).catch(() => null);
+    const existingAssign = existingAssignSnap?.exists() ? existingAssignSnap.data() : null;
+
+    if (isAssignmentAlreadySubmitted(existingAssign)) {
+      return {
+        success: false,
+        code: 'failed-precondition',
+        message: 'You have already completed and submitted this examination.',
+      };
+    }
+
     await deleteDoc(rateLimitRef).catch(() => {});
 
-    const assignRef = doc(db, 'assignments', attemptId);
-    await setDoc(
-      assignRef,
-      {
-        id: attemptId,
-        examId,
-        studentId,
-        status: 'started',
-        codeVerified: true,
-        codeVerifiedAt: serverTimestamp(),
-        startedAt: serverTimestamp(),
-        attemptId,
-      },
-      { merge: true }
-    );
+    const verifyPayload: Record<string, any> = {
+      id: attemptId,
+      examId,
+      studentId,
+      status: 'started',
+      codeVerified: true,
+      codeVerifiedAt: serverTimestamp(),
+      attemptId,
+    };
+    if (!existingAssign?.startedAt) {
+      verifyPayload.startedAt = serverTimestamp();
+    }
+
+    await setDoc(assignRef, verifyPayload, { merge: true });
 
     return {
       success: true,

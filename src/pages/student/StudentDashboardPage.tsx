@@ -25,6 +25,7 @@ import {
   formatPakistanDateTime,
   formatPakistanTime,
   getEffectiveExamStatus,
+  compareStudentPortalExams,
 } from '../../utils/dateTime';
 import { calculateCategoryPerformance } from '../../utils/academicAnalytics';
 import type { Exam } from '../../types/exam';
@@ -110,12 +111,8 @@ export const StudentDashboardPage: React.FC = () => {
     return isNaN(d) ? 0 : d;
   };
 
-  // Filter quizzes and exams by dynamic effective status, sorting newest first (Requirement #9)
-  const sortedExams = [...exams].sort((a, b) => {
-    const timeA = parseTime((a as any).assignedAt || a.createdAt || a.updatedAt || a.startAt);
-    const timeB = parseTime((b as any).assignedAt || b.createdAt || b.updatedAt || b.startAt);
-    return timeB - timeA;
-  });
+  // Active & Completed newest first; Upcoming ('scheduled') chronologically by nearest start date & time
+  const sortedExams = [...exams].sort(compareStudentPortalExams);
 
   const activeExams = sortedExams.filter((e) => getEffectiveExamStatus(e) === 'active');
   const upcomingExams = sortedExams.filter((e) => getEffectiveExamStatus(e) === 'scheduled');

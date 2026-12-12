@@ -30,6 +30,7 @@ import { assignmentService } from '../../services/assignmentService';
 import { questionService } from '../../services/questionService';
 import { studentService } from '../../services/studentService';
 import { formatPakistanDateTime } from '../../utils/dateTime';
+import { sortStudentsByKmuRegistration } from '../../utils/kmuRegistration';
 import { exportExamResultsToExcel, type WrongMCQExportItem } from '../../utils/excelExport';
 import { checkAnswerMatch } from '../../utils/secureGrading';
 import type { Exam } from '../../types/exam';
@@ -310,9 +311,9 @@ export const ExamResultsReportsView: React.FC<ExamResultsReportsViewProps> = ({ 
     return wrongList;
   };
 
-  // Filtered Results
+  // Filtered Results sorted numerically by KMU Registration Number
   const filteredResults = useMemo(() => {
-    return results.filter((r) => {
+    const filtered = results.filter((r) => {
       // Semester filter
       if (semesterFilter !== 'all') {
         const resultSem = normalizeCohortToken(r.semester || selectedExam?.semester || '');
@@ -339,6 +340,7 @@ export const ExamResultsReportsView: React.FC<ExamResultsReportsViewProps> = ({ 
       }
       return true;
     });
+    return sortStudentsByKmuRegistration(filtered);
   }, [results, semesterFilter, batchFilter, searchQuery, selectedExam, studentsMap]);
 
   // KPI Metrics

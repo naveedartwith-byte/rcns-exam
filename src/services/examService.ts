@@ -18,6 +18,11 @@ import { clearAdminDashboardStatsCache, clearStorageMetricsCache } from './admin
 
 let inFlightRecentExamsPromise: Promise<Exam[]> | null = null;
 let inFlightAllExamsPromise: Promise<Exam[]> | null = null;
+let cachedAllExams: { list: Exam[]; cachedAt: number } | null = null;
+
+export function clearAllExamsCache() {
+  cachedAllExams = null;
+}
 
 function sortExamsNewestFirst(exams: Exam[]): Exam[] {
   return exams.sort((a, b) => {
@@ -88,9 +93,12 @@ export const examService = {
   /**
    * Retrieves all exams across the institution, sorted newest first.
    * Preserves complete examination registry functionality.
-   * Includes in-flight deduplication.
+   * Includes in-flight deduplication and safe 3-minute memory caching.
    */
-  async getAllExams(): Promise<Exam[]> {
+  async getAllExams(forceRefresh: boolean = false): Promise<Exam[]> {
+    if (!forceRefresh && cachedAllExams && Date.now() - cachedAllExams.cachedAt < 3 * 60 * 1000) {
+      return cachedAllExams.list;
+    }
     if (inFlightAllExamsPromise) {
       return inFlightAllExamsPromise;
     }
@@ -99,8 +107,11 @@ export const examService = {
       try {
         const examsCol = collection(db, 'exams');
         const snapshot = await getDocs(examsCol);
-        const list = snapshot.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() } as Exam));
-        return sortExamsNewestFirst(list);
+        const list = sortExamsNewestFirst(
+          snapshot.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() } as Exam))
+        );
+        cachedAllExams = { list, cachedAt: Date.now() };
+        return list;
       } finally {
         inFlightAllExamsPromise = null;
       }
@@ -165,6 +176,7 @@ export const examService = {
       updatedAt: serverTimestamp(),
     });
 
+    clearAllExamsCache();
     clearAdminDashboardStatsCache();
     clearStorageMetricsCache();
 
@@ -181,6 +193,7 @@ export const examService = {
       updatedAt: serverTimestamp(),
     });
 
+    clearAllExamsCache();
     clearAdminDashboardStatsCache();
     clearStorageMetricsCache();
   },
@@ -228,6 +241,7 @@ export const examService = {
       await batch.commit();
     }
 
+    clearAllExamsCache();
     clearAdminDashboardStatsCache();
     clearStorageMetricsCache();
   },

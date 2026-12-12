@@ -34,6 +34,7 @@ import { AdminStudentsPage } from '../pages/admin/AdminStudentsPage';
 import { AdminTeachersPage } from '../pages/admin/AdminTeachersPage';
 import { AdminExamsPage } from '../pages/admin/AdminExamsPage';
 import { AdminResultsPage } from '../pages/admin/AdminResultsPage';
+import { AdminAttendanceSheetPage } from '../pages/admin/AdminAttendanceSheetPage';
 import { AdminSettingsPage } from '../pages/admin/AdminSettingsPage';
 
 // Common Error Pages
@@ -119,6 +120,7 @@ export const AppRoutes: React.FC = () => {
         <Route path="teachers" element={<AdminTeachersPage />} />
         <Route path="exams" element={<AdminExamsPage />} />
         <Route path="results" element={<AdminResultsPage />} />
+        <Route path="attendance" element={<AdminAttendanceSheetPage />} />
         <Route path="settings" element={<AdminSettingsPage />} />
       </Route>
 

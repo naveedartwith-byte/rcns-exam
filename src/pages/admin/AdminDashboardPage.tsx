@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   StatCard,
@@ -19,11 +19,14 @@ import {
 import { adminService } from '../../services/adminService';
 import { examService } from '../../services/examService';
 import { resultService } from '../../services/resultService';
+import { teacherService } from '../../services/teacherService';
 import { calculateCategoryPerformance } from '../../utils/academicAnalytics';
+import { computeConductedExamStatistics } from '../../utils/examAnalytics';
 import { StorageUsageCard } from '../../components/admin/StorageUsageCard';
 import type { AdminDashboardStats } from '../../types/admin';
 import type { Exam } from '../../types/exam';
 import type { Result } from '../../types/result';
+import type { TeacherProfile } from '../../types/teacher';
 
 export const AdminDashboardPage: React.FC = () => {
   const navigate = useNavigate();
@@ -38,6 +41,8 @@ export const AdminDashboardPage: React.FC = () => {
   });
   const [exams, setExams] = useState<Exam[]>([]);
   const [results, setResults] = useState<Result[]>([]);
+  const [teachers, setTeachers] = useState<TeacherProfile[]>([]);
+  const [examBreakdownTab, setExamBreakdownTab] = useState<'teacher' | 'batch' | 'semester' | 'cohort'>('teacher');
   const [loading, setLoading] = useState<boolean>(true);
 
   useEffect(() => {
@@ -45,16 +50,18 @@ export const AdminDashboardPage: React.FC = () => {
     const fetchAdminData = async () => {
       try {
         setLoading(true);
-        // Scoped fetch: get stats (aggregations), recent 4 exams (limit 4), and results
-        const [statsData, examsData, resultsData] = await Promise.all([
+        // Scoped fetch: stats (aggregations), exams (cached 3m), results (cached 3m), teachers (cached 3m)
+        const [statsData, examsData, resultsData, teachersData] = await Promise.all([
           adminService.getAdminDashboardStats(),
-          examService.getRecentExams(4),
+          examService.getAllExams(),
           resultService.getAllResults(),
+          teacherService.getAllTeachers().catch(() => []),
         ]);
         if (isMounted) {
           setStats(statsData);
           setExams(examsData);
           setResults(resultsData);
+          setTeachers(teachersData);
         }
       } catch (err) {
         console.error('Error fetching admin dashboard stats:', err);
@@ -69,6 +76,19 @@ export const AdminDashboardPage: React.FC = () => {
   }, []);
 
   const categoryStats = calculateCategoryPerformance(results);
+  const examIdsWithResults = useMemo(
+    () => new Set(results.map((r) => r.examId).filter(Boolean)),
+    [results]
+  );
+  const conductedExamStats = useMemo(
+    () =>
+      computeConductedExamStatistics({
+        exams,
+        teachers,
+        examIdsWithResults,
+      }),
+    [exams, teachers, examIdsWithResults]
+  );
 
   // Accurate department enrollment calculation:
   // Relies directly on authoritative aggregate student count from stats (0 full collection scans)
@@ -256,6 +276,203 @@ export const AdminDashboardPage: React.FC = () => {
 
       {/* Cloud Firestore Storage Usage & Capacity Indicator (ISSUE 4) */}
       <StorageUsageCard />
+
+      {/* Conducted Examinations Summary (Quizzes, Midterms, Teacher/Batch/Semester Breakdown) */}
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>Conducted Examinations Summary</CardTitle>
+            <span style={{ fontSize: '0.8rem', color: 'var(--color-slate-500)' }}>
+              Completed &amp; historical quizzes and midterm examinations (excludes drafts and upcoming papers)
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+            {[
+              { id: 'teacher', label: 'By Teacher' },
+              { id: 'batch', label: 'By Batch' },
+              { id: 'semester', label: 'By Semester' },
+              { id: 'cohort', label: 'Batch & Semester' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setExamBreakdownTab(tab.id as any)}
+                style={{
+                  padding: '0.35rem 0.75rem',
+                  borderRadius: 'var(--radius-sm)',
+                  border: '1px solid var(--color-slate-200)',
+                  fontSize: '0.78rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  backgroundColor: examBreakdownTab === tab.id ? '#0f2744' : '#ffffff',
+                  color: examBreakdownTab === tab.id ? '#ffffff' : 'var(--color-slate-600)',
+                }}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </CardHeader>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '1rem', marginBottom: '1.25rem' }}>
+          <div style={{ padding: '0.95rem 1.15rem', backgroundColor: '#fffbeb', borderRadius: 'var(--radius-md)', border: '1px solid #fde68a' }}>
+            <span style={{ fontSize: '0.72rem', color: '#b45309', textTransform: 'uppercase', fontWeight: 700 }}>
+              Total Quizzes Conducted
+            </span>
+            <div style={{ fontSize: '1.65rem', fontWeight: 800, color: '#92400e', marginTop: '0.2rem' }}>
+              {conductedExamStats.totalQuizzes}
+            </div>
+          </div>
+
+          <div style={{ padding: '0.95rem 1.15rem', backgroundColor: '#f0fdfa', borderRadius: 'var(--radius-md)', border: '1px solid #99f6e4' }}>
+            <span style={{ fontSize: '0.72rem', color: '#0f766e', textTransform: 'uppercase', fontWeight: 700 }}>
+              Total Midterm Exams Conducted
+            </span>
+            <div style={{ fontSize: '1.65rem', fontWeight: 800, color: '#115e59', marginTop: '0.2rem' }}>
+              {conductedExamStats.totalMidterms}
+            </div>
+          </div>
+
+          <div style={{ padding: '0.95rem 1.15rem', backgroundColor: '#eff6ff', borderRadius: 'var(--radius-md)', border: '1px solid #bfdbfe' }}>
+            <span style={{ fontSize: '0.72rem', color: '#1d4ed8', textTransform: 'uppercase', fontWeight: 700 }}>
+              Total Examinations Conducted
+            </span>
+            <div style={{ fontSize: '1.65rem', fontWeight: 800, color: '#0f2744', marginTop: '0.2rem' }}>
+              {conductedExamStats.totalConducted}
+            </div>
+            {conductedExamStats.totalOtherExams > 0 && (
+              <span style={{ fontSize: '0.72rem', color: 'var(--color-slate-500)' }}>
+                Includes {conductedExamStats.totalOtherExams} final/other exam(s)
+              </span>
+            )}
+          </div>
+        </div>
+
+        <TableContainer>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                {examBreakdownTab === 'teacher' && (
+                  <>
+                    <TableHead>Teacher</TableHead>
+                    <TableHead>Department</TableHead>
+                  </>
+                )}
+                {examBreakdownTab === 'batch' && <TableHead>Batch</TableHead>}
+                {examBreakdownTab === 'semester' && <TableHead>Semester</TableHead>}
+                {examBreakdownTab === 'cohort' && (
+                  <>
+                    <TableHead>Batch</TableHead>
+                    <TableHead>Semester</TableHead>
+                  </>
+                )}
+                <TableHead style={{ textAlign: 'center' }}>Quizzes Conducted</TableHead>
+                <TableHead style={{ textAlign: 'center' }}>Midterms Conducted</TableHead>
+                {conductedExamStats.totalOtherExams > 0 && (
+                  <TableHead style={{ textAlign: 'center' }}>Final / Other</TableHead>
+                )}
+                <TableHead style={{ textAlign: 'center' }}>Total Conducted</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {examBreakdownTab === 'teacher' &&
+                (conductedExamStats.byTeacher.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={conductedExamStats.totalOtherExams > 0 ? 6 : 5} style={{ textAlign: 'center', color: 'var(--color-slate-500)' }}>
+                      No conducted examinations recorded yet.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  conductedExamStats.byTeacher.map((row) => (
+                    <TableRow key={row.teacherKey}>
+                      <TableCell style={{ fontWeight: 700, color: 'var(--color-slate-900)' }}>{row.teacherName}</TableCell>
+                      <TableCell style={{ color: 'var(--color-slate-600)' }}>{row.department}</TableCell>
+                      <TableCell style={{ textAlign: 'center', fontWeight: 700, color: '#b45309' }}>{row.quizzes}</TableCell>
+                      <TableCell style={{ textAlign: 'center', fontWeight: 700, color: '#0f766e' }}>{row.midterms}</TableCell>
+                      {conductedExamStats.totalOtherExams > 0 && (
+                        <TableCell style={{ textAlign: 'center', color: 'var(--color-slate-600)' }}>{row.other}</TableCell>
+                      )}
+                      <TableCell style={{ textAlign: 'center' }}>
+                        <Badge variant={row.total > 0 ? 'primary' : 'outline'}>{row.total}</Badge>
+                      </TableCell>
+                    </TableRow>
+                  ))
+                ))}
+
+              {examBreakdownTab === 'batch' &&
+                (conductedExamStats.byBatch.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={conductedExamStats.totalOtherExams > 0 ? 5 : 4} style={{ textAlign: 'center', color: 'var(--color-slate-500)' }}>
+                      No conducted examinations recorded yet.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  conductedExamStats.byBatch.map((row) => (
+                    <TableRow key={row.batch}>
+                      <TableCell style={{ fontWeight: 700, color: 'var(--color-slate-900)' }}>{row.batch}</TableCell>
+                      <TableCell style={{ textAlign: 'center', fontWeight: 700, color: '#b45309' }}>{row.quizzes}</TableCell>
+                      <TableCell style={{ textAlign: 'center', fontWeight: 700, color: '#0f766e' }}>{row.midterms}</TableCell>
+                      {conductedExamStats.totalOtherExams > 0 && (
+                        <TableCell style={{ textAlign: 'center', color: 'var(--color-slate-600)' }}>{row.other}</TableCell>
+                      )}
+                      <TableCell style={{ textAlign: 'center' }}>
+                        <Badge variant="primary">{row.total}</Badge>
+                      </TableCell>
+                    </TableRow>
+                  ))
+                ))}
+
+              {examBreakdownTab === 'semester' &&
+                (conductedExamStats.bySemester.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={conductedExamStats.totalOtherExams > 0 ? 5 : 4} style={{ textAlign: 'center', color: 'var(--color-slate-500)' }}>
+                      No conducted examinations recorded yet.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  conductedExamStats.bySemester.map((row) => (
+                    <TableRow key={row.semester}>
+                      <TableCell style={{ fontWeight: 700, color: 'var(--color-slate-900)' }}>{row.semester}</TableCell>
+                      <TableCell style={{ textAlign: 'center', fontWeight: 700, color: '#b45309' }}>{row.quizzes}</TableCell>
+                      <TableCell style={{ textAlign: 'center', fontWeight: 700, color: '#0f766e' }}>{row.midterms}</TableCell>
+                      {conductedExamStats.totalOtherExams > 0 && (
+                        <TableCell style={{ textAlign: 'center', color: 'var(--color-slate-600)' }}>{row.other}</TableCell>
+                      )}
+                      <TableCell style={{ textAlign: 'center' }}>
+                        <Badge variant="primary">{row.total}</Badge>
+                      </TableCell>
+                    </TableRow>
+                  ))
+                ))}
+
+              {examBreakdownTab === 'cohort' &&
+                (conductedExamStats.byBatchSemester.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={conductedExamStats.totalOtherExams > 0 ? 6 : 5} style={{ textAlign: 'center', color: 'var(--color-slate-500)' }}>
+                      No conducted examinations recorded yet.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  conductedExamStats.byBatchSemester.map((row) => (
+                    <TableRow key={`${row.batch}_${row.semester}`}>
+                      <TableCell style={{ fontWeight: 700, color: 'var(--color-slate-900)' }}>{row.batch}</TableCell>
+                      <TableCell style={{ fontWeight: 600, color: 'var(--color-slate-700)' }}>{row.semester}</TableCell>
+                      <TableCell style={{ textAlign: 'center', fontWeight: 700, color: '#b45309' }}>{row.quizzes}</TableCell>
+                      <TableCell style={{ textAlign: 'center', fontWeight: 700, color: '#0f766e' }}>{row.midterms}</TableCell>
+                      {conductedExamStats.totalOtherExams > 0 && (
+                        <TableCell style={{ textAlign: 'center', color: 'var(--color-slate-600)' }}>{row.other}</TableCell>
+                      )}
+                      <TableCell style={{ textAlign: 'center' }}>
+                        <Badge variant="primary">{row.total}</Badge>
+                      </TableCell>
+                    </TableRow>
+                  ))
+                ))}
+            </TableBody>
+          </Table>
+        </TableContainer>
+      </Card>
 
       {/* Department Enrollment Breakdown */}
       <Card>

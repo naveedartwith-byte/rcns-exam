@@ -2,12 +2,15 @@ import { clearAdminDashboardStatsCache, clearStorageMetricsCache } from './admin
 
 // In-memory cache for student profiles to drastically reduce repeated Firestore reads
 let cachedAllStudents: { list: StudentProfile[]; cachedAt: number } | null = null;
+const cachedCohortStudents = new Map<string, { list: StudentProfile[]; cachedAt: number }>();
 let cachedTotalStudentsCount: { count: number; cachedAt: number } | null = null;
 let inFlightAllStudentsPromise: Promise<StudentProfile[]> | null = null;
+const inFlightCohortPromises = new Map<string, Promise<StudentProfile[]>>();
 let inFlightTotalCountPromise: Promise<number> | null = null;
 
 export function clearStudentProfilesCache() {
   cachedAllStudents = null;
+  cachedCohortStudents.clear();
   cachedTotalStudentsCount = null;
   clearAdminDashboardStatsCache();
   clearStorageMetricsCache();
@@ -30,7 +33,13 @@ import { getAuth, signInWithEmailAndPassword, deleteUser } from 'firebase/auth';
 import { firebaseConfig } from '../firebase/config';
 import { db } from '../firebase/firestore';
 import type { StudentProfile } from '../types/student';
-import { normalizeKmuRegistration, generateKmuLookupCandidates, generateKmuEmail } from '../utils/kmuRegistration';
+import {
+  normalizeKmuRegistration,
+  generateKmuLookupCandidates,
+  generateKmuEmail,
+  sortStudentsByKmuRegistration,
+} from '../utils/kmuRegistration';
+import { normalizeCohortToken } from '../utils/resultReconciliation';
 
 export const studentService = {
   /**
@@ -273,7 +282,9 @@ export const studentService = {
       try {
         const studentsCol = collection(db, 'students');
         const snapshot = await getDocs(studentsCol);
-        const list = snapshot.docs.map((docSnap) => docSnap.data() as StudentProfile);
+        const list = sortStudentsByKmuRegistration(
+          snapshot.docs.map((docSnap) => docSnap.data() as StudentProfile)
+        );
         cachedAllStudents = { list, cachedAt: Date.now() };
         return list;
       } finally {
@@ -294,7 +305,75 @@ export const studentService = {
       where('semester', '==', semester)
     );
     const snapshot = await getDocs(q);
-    return snapshot.docs.map((docSnap) => docSnap.data() as StudentProfile);
+    return sortStudentsByKmuRegistration(
+      snapshot.docs.map((docSnap) => docSnap.data() as StudentProfile)
+    );
+  },
+
+  /**
+   * Retrieves all registered students matching a specific Batch and Semester
+   * using targeted single-field Firestore queries and 3-minute cohort caching
+   * to avoid full-collection scans.
+   */
+  async getStudentsByBatchAndSemester(batch: string, semester: string): Promise<StudentProfile[]> {
+    const cleanBatch = (batch || '').trim();
+    const cleanSemester = (semester || '').trim();
+    if (!cleanBatch || !cleanSemester) return [];
+
+    const normBatch = normalizeCohortToken(cleanBatch);
+    const normSem = normalizeCohortToken(cleanSemester);
+    const cacheKey = `${normBatch}__${normSem}`;
+
+    // Reuse in-memory all-students cache if fresh (0 Firestore reads)
+    if (cachedAllStudents && Date.now() - cachedAllStudents.cachedAt < 5 * 60 * 1000) {
+      return sortStudentsByKmuRegistration(
+        cachedAllStudents.list.filter(
+          (s) =>
+            normalizeCohortToken(s.batch) === normBatch &&
+            normalizeCohortToken(s.semester) === normSem
+        )
+      );
+    }
+
+    const cachedCohort = cachedCohortStudents.get(cacheKey);
+    if (cachedCohort && Date.now() - cachedCohort.cachedAt < 3 * 60 * 1000) {
+      return cachedCohort.list;
+    }
+
+    const inFlight = inFlightCohortPromises.get(cacheKey);
+    if (inFlight) {
+      return inFlight;
+    }
+
+    const promise = (async () => {
+      try {
+        const studentsCol = collection(db, 'students');
+        let list: StudentProfile[] = [];
+
+        // Query by batch first (single-field index, avoids reading other batches)
+        const batchSnap = await getDocs(query(studentsCol, where('batch', '==', cleanBatch)));
+        if (!batchSnap.empty) {
+          list = batchSnap.docs
+            .map((d) => d.data() as StudentProfile)
+            .filter((s) => normalizeCohortToken(s.semester) === normSem);
+        } else {
+          // Fallback if batch string uses a formatting variant (e.g., "15th Batch" vs "Batch 15th")
+          const semSnap = await getDocs(query(studentsCol, where('semester', '==', cleanSemester)));
+          list = semSnap.docs
+            .map((d) => d.data() as StudentProfile)
+            .filter((s) => normalizeCohortToken(s.batch) === normBatch);
+        }
+
+        const sorted = sortStudentsByKmuRegistration(list);
+        cachedCohortStudents.set(cacheKey, { list: sorted, cachedAt: Date.now() });
+        return sorted;
+      } finally {
+        inFlightCohortPromises.delete(cacheKey);
+      }
+    })();
+
+    inFlightCohortPromises.set(cacheKey, promise);
+    return promise;
   },
 
   /**

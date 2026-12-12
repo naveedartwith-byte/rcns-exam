@@ -36,6 +36,7 @@ import { BulkMcqImportModal } from '../../components/teacher/BulkMcqImportModal'
 import { WrittenQuestionManagerModal } from '../../components/teacher/WrittenQuestionManagerModal';
 import { WrittenAnswerEvaluationModal } from '../../components/teacher/WrittenAnswerEvaluationModal';
 import { gradeExamSubmission } from '../../utils/secureGrading';
+import { compareKmuRegistrationNumbers } from '../../utils/kmuRegistration';
 import {
   formatPakistanDateTime,
   toDatetimeLocalPktString,
@@ -47,6 +48,7 @@ import {
 import type { Exam } from '../../types/exam';
 import type { Question } from '../../types/question';
 import type { Result } from '../../types/result';
+import type { Assignment } from '../../types/assignment';
 
 export const TeacherExamsPage: React.FC = () => {
   const { currentUser, userProfile } = useAuth();
@@ -168,6 +170,13 @@ export const TeacherExamsPage: React.FC = () => {
   const [examResults, setExamResults] = useState<Result[]>([]);
   const [isGradingLoading, setIsGradingLoading] = useState(false);
   const [gradingNotice, setGradingNotice] = useState<string | null>(null);
+
+  // Candidate Monitor & Resume Exam Modal State (on-demand read, zero polling)
+  const [monitorExam, setMonitorExam] = useState<Exam | null>(null);
+  const [monitorRoster, setMonitorRoster] = useState<Assignment[]>([]);
+  const [isMonitorLoading, setIsMonitorLoading] = useState(false);
+  const [monitorNotice, setMonitorNotice] = useState<string | null>(null);
+  const [resumingStudentId, setResumingStudentId] = useState<string | null>(null);
 
   // Dialog states
   const [showDeleteExamConfirm, setShowDeleteExamConfirm] = useState<string | null>(null);
@@ -490,6 +499,62 @@ export const TeacherExamsPage: React.FC = () => {
       console.error('Error loading submissions for exam:', err);
     } finally {
       setIsGradingLoading(false);
+    }
+  };
+
+  const handleOpenMonitorModal = async (exam: Exam) => {
+    setMonitorExam(exam);
+    setIsMonitorLoading(true);
+    setMonitorNotice(null);
+    try {
+      const roster = await assignmentService.getExamCandidateRoster(exam.id);
+      const sorted = [...roster].sort((a, b) => {
+        if (a.isLocked === true && b.isLocked !== true) return -1;
+        if (a.isLocked !== true && b.isLocked === true) return 1;
+        return compareKmuRegistrationNumbers(
+          a.kmuRegistrationNo,
+          b.kmuRegistrationNo,
+          a.studentName,
+          b.studentName
+        );
+      });
+      setMonitorRoster(sorted);
+    } catch (err) {
+      console.error('Error loading candidate monitor roster:', err);
+      setMonitorNotice('Could not load candidate lock status.');
+    } finally {
+      setIsMonitorLoading(false);
+    }
+  };
+
+  const handleResumeLockedCandidate = async (candidate: Assignment) => {
+    if (!monitorExam || !currentUser) return;
+    try {
+      setResumingStudentId(candidate.studentId);
+      setMonitorNotice(null);
+      const outcome = await assignmentService.unlockStudentExamAttempt({
+        examId: monitorExam.id,
+        studentId: candidate.studentId,
+        actorId: currentUser.uid,
+        actorName: userProfile?.name || 'Faculty Examiner',
+        actorRole: 'teacher',
+        actorEmail: currentUser.email || undefined,
+        exam: monitorExam,
+        reason: 'Teacher authorized exam resumption',
+      });
+      setMonitorRoster((prev) =>
+        prev.map((row) =>
+          row.id === candidate.id
+            ? { ...row, isLocked: false, lockReason: undefined }
+            : row
+        )
+      );
+      setMonitorNotice(outcome.message);
+    } catch (err: any) {
+      console.error('Error resuming student exam:', err);
+      setMonitorNotice(err?.message || 'Could not authorize exam resumption.');
+    } finally {
+      setResumingStudentId(null);
     }
   };
 
@@ -891,6 +956,16 @@ export const TeacherExamsPage: React.FC = () => {
                           title="Review Candidate Submissions & Results"
                         >
                           📋 Submissions &amp; Results
+                        </Button>
+
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => handleOpenMonitorModal(exam)}
+                          style={{ borderColor: '#b45309', color: '#b45309', fontWeight: 600 }}
+                          title="View Locked Candidates & Authorize Resume Exam"
+                        >
+                          🔒 Monitor / Resume
                         </Button>
 
                         <Button
@@ -2009,6 +2084,134 @@ export const TeacherExamsPage: React.FC = () => {
             fetchTeacherExams();
           }}
         />
+      )}
+
+      {/* Candidate Monitor & Resume Exam Modal */}
+      {monitorExam && (
+        <Modal
+          isOpen={Boolean(monitorExam)}
+          onClose={() => {
+            setMonitorExam(null);
+            setMonitorNotice(null);
+          }}
+          title={`Monitor & Resume: ${monitorExam.title}`}
+          description="Locked candidates cannot continue or submit until you authorize Resume Exam."
+          maxWidth="lg"
+          footer={
+            <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => handleOpenMonitorModal(monitorExam)}
+                disabled={isMonitorLoading}
+              >
+                {isMonitorLoading ? 'Refreshing...' : '↻ Refresh Status'}
+              </Button>
+              <Button
+                variant="primary"
+                onClick={() => {
+                  setMonitorExam(null);
+                  setMonitorNotice(null);
+                }}
+                style={{ backgroundColor: '#0f2744' }}
+              >
+                Close
+              </Button>
+            </div>
+          }
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            {monitorNotice && (
+              <Alert type="success" onDismiss={() => setMonitorNotice(null)}>
+                {monitorNotice}
+              </Alert>
+            )}
+
+            {isMonitorLoading ? (
+              <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--color-slate-500)' }}>
+                Loading candidate attempt status...
+              </div>
+            ) : monitorRoster.length === 0 ? (
+              <EmptyState
+                title="No Candidates Assigned Yet"
+                description="No candidate assignments or active attempts were found for this examination."
+              />
+            ) : (
+              <TableContainer>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Student</TableHead>
+                      <TableHead>KMU Reg #</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead>Lock Reason &amp; Switches</TableHead>
+                      <TableHead style={{ textAlign: 'right' }}>Action</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {monitorRoster.map((c) => {
+                      const isLocked = c.isLocked === true;
+                      const isFinished = c.status === 'submitted' || c.status === 'graded';
+                      return (
+                        <TableRow key={c.id}>
+                          <TableCell>
+                            <strong>{c.studentName || 'Student Candidate'}</strong>
+                            <div style={{ fontSize: '0.75rem', color: 'var(--color-slate-500)' }}>
+                              Saved Answers: {c.answersCount ?? (c.answers ? Object.keys(c.answers).length : 0)}
+                            </div>
+                          </TableCell>
+                          <TableCell>{c.kmuRegistrationNo || '—'}</TableCell>
+                          <TableCell>
+                            {isLocked ? (
+                              <Badge variant="danger">LOCKED</Badge>
+                            ) : isFinished ? (
+                              <Badge variant="success">{c.status.toUpperCase()}</Badge>
+                            ) : (
+                              <Badge variant="outline">{(c.status || 'assigned').toUpperCase()}</Badge>
+                            )}
+                          </TableCell>
+                          <TableCell>
+                            {isLocked ? (
+                              <div style={{ fontSize: '0.8rem', color: '#991b1b', fontWeight: 600 }}>
+                                {c.lockReason || 'Left examination browser tab'}
+                                {typeof c.tabSwitchCount === 'number' && c.tabSwitchCount > 0 && (
+                                  <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
+                                    Tab switches recorded: {c.tabSwitchCount}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span style={{ fontSize: '0.78rem', color: 'var(--color-slate-500)' }}>
+                                {typeof c.tabSwitchCount === 'number' && c.tabSwitchCount > 0
+                                  ? `${c.tabSwitchCount} switch(es) recorded (unlocked)`
+                                  : 'No active lock'}
+                              </span>
+                            )}
+                          </TableCell>
+                          <TableCell style={{ textAlign: 'right' }}>
+                            {isLocked && !isFinished ? (
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                isLoading={resumingStudentId === c.studentId}
+                                onClick={() => handleResumeLockedCandidate(c)}
+                                style={{ backgroundColor: '#059669', borderColor: '#059669', fontWeight: 700 }}
+                              >
+                                Resume Exam
+                              </Button>
+                            ) : (
+                              <span style={{ fontSize: '0.75rem', color: 'var(--color-slate-400)' }}>—</span>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            )}
+          </div>
+        </Modal>
       )}
     </div>
   );

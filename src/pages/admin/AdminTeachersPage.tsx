@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   SearchBar,
   Select,
@@ -24,10 +24,17 @@ import {
 import { MOCK_DEPARTMENTS } from '../../mock/mockData';
 import { teacherService } from '../../services/teacherService';
 import { adminService } from '../../services/adminService';
+import { examService } from '../../services/examService';
+import { resultService } from '../../services/resultService';
+import { computeConductedExamStatistics } from '../../utils/examAnalytics';
 import type { TeacherProfile } from '../../types/teacher';
+import type { Exam } from '../../types/exam';
+import type { Result } from '../../types/result';
 
 export const AdminTeachersPage: React.FC = () => {
   const [teachers, setTeachers] = useState<TeacherProfile[]>([]);
+  const [exams, setExams] = useState<Exam[]>([]);
+  const [results, setResults] = useState<Result[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [departmentFilter, setDepartmentFilter] = useState('all');
@@ -36,8 +43,14 @@ export const AdminTeachersPage: React.FC = () => {
   const fetchTeachers = async () => {
     try {
       setLoading(true);
-      const fetched = await teacherService.getAllTeachers();
-      setTeachers(fetched);
+      const [fetchedTeachers, fetchedExams, fetchedResults] = await Promise.all([
+        teacherService.getAllTeachers(),
+        examService.getAllExams().catch(() => []),
+        resultService.getAllResults().catch(() => []),
+      ]);
+      setTeachers(fetchedTeachers);
+      setExams(fetchedExams);
+      setResults(fetchedResults);
     } catch (err) {
       console.error('Error fetching teachers in admin:', err);
     } finally {
@@ -48,6 +61,25 @@ export const AdminTeachersPage: React.FC = () => {
   useEffect(() => {
     fetchTeachers();
   }, []);
+
+  const teacherExamCountsMap = useMemo(() => {
+    const examIdsWithResults = new Set(results.map((r) => r.examId).filter(Boolean));
+    const stats = computeConductedExamStatistics({
+      exams,
+      teachers,
+      examIdsWithResults,
+    });
+    const map = new Map<string, { quizzes: number; midterms: number; other: number; total: number }>();
+    for (const row of stats.byTeacher) {
+      map.set(row.teacherId, {
+        quizzes: row.quizzes,
+        midterms: row.midterms,
+        other: row.other,
+        total: row.total,
+      });
+    }
+    return map;
+  }, [exams, teachers, results]);
 
   // Modals
   const [selectedTeacher, setSelectedTeacher] = useState<TeacherProfile | null>(null);
@@ -293,7 +325,27 @@ export const AdminTeachersPage: React.FC = () => {
                     <TableCell>{t.email}</TableCell>
 
                     <TableCell>
-                      <Badge variant="outline">{t.totalExams} Exams</Badge>
+                      {(() => {
+                        const counts = teacherExamCountsMap.get(t.uid) || {
+                          quizzes: 0,
+                          midterms: 0,
+                          other: 0,
+                          total: 0,
+                        };
+                        return (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
+                            <div>
+                              <Badge variant={counts.total > 0 ? 'primary' : 'outline'}>
+                                {counts.total} {counts.total === 1 ? 'Exam' : 'Exams'}
+                              </Badge>
+                            </div>
+                            <span style={{ fontSize: '0.72rem', color: 'var(--color-slate-500)', fontWeight: 600 }}>
+                              {counts.quizzes} Quiz • {counts.midterms} Midterm
+                              {counts.other > 0 ? ` • ${counts.other} Final` : ''}
+                            </span>
+                          </div>
+                        );
+                      })()}
                     </TableCell>
 
                     <TableCell>
@@ -384,6 +436,25 @@ export const AdminTeachersPage: React.FC = () => {
               <div>
                 <span style={{ fontSize: '0.78rem', color: 'var(--color-slate-500)', textTransform: 'uppercase' }}>Contact Phone</span>
                 <div style={{ fontWeight: 600, color: 'var(--color-slate-900)' }}>{selectedTeacher.phone}</div>
+              </div>
+              <div style={{ gridColumn: 'span 2' }}>
+                <span style={{ fontSize: '0.78rem', color: 'var(--color-slate-500)', textTransform: 'uppercase' }}>Conducted Examinations</span>
+                {(() => {
+                  const counts = teacherExamCountsMap.get(selectedTeacher.uid) || {
+                    quizzes: 0,
+                    midterms: 0,
+                    other: 0,
+                    total: 0,
+                  };
+                  return (
+                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.35rem' }}>
+                      <Badge variant="warning">{counts.quizzes} Quizzes</Badge>
+                      <Badge variant="success">{counts.midterms} Midterms</Badge>
+                      {counts.other > 0 && <Badge variant="outline">{counts.other} Final</Badge>}
+                      <Badge variant="primary">{counts.total} Total Conducted</Badge>
+                    </div>
+                  );
+                })()}
               </div>
               <div style={{ gridColumn: 'span 2' }}>
                 <span style={{ fontSize: '0.78rem', color: 'var(--color-slate-500)', textTransform: 'uppercase' }}>Assigned Courses</span>

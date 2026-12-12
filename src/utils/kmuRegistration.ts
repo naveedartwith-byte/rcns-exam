@@ -96,3 +96,128 @@ export function formatKmuRegistration(year: number, sequenceNumber: number): str
   const paddedSeq = sequenceNumber.toString().padStart(2, '0');
   return `${year}/KMU/RCNS/${paddedSeq}`;
 }
+
+export interface KmuRegistrationSortKey {
+  hasNumericSuffix: boolean;
+  prefix: string;
+  sequenceNumber: number;
+  raw: string;
+}
+
+/**
+ * Extracts a structured sort key from a registration number by splitting on the last '/'.
+ * Ensures final numeric sequences compare strictly as numbers (e.g. 1, 2, ..., 9, 10, 11, 12)
+ * while keeping distinct registration prefixes consistently grouped.
+ */
+export function extractKmuSortKey(rawRegistration?: string | null): KmuRegistrationSortKey {
+  if (!rawRegistration || typeof rawRegistration !== 'string') {
+    return {
+      hasNumericSuffix: false,
+      prefix: '',
+      sequenceNumber: Number.MAX_SAFE_INTEGER,
+      raw: '',
+    };
+  }
+
+  const raw = rawRegistration.trim().toUpperCase();
+  if (!raw) {
+    return {
+      hasNumericSuffix: false,
+      prefix: '',
+      sequenceNumber: Number.MAX_SAFE_INTEGER,
+      raw: '',
+    };
+  }
+
+  const lastSlashIdx = raw.lastIndexOf('/');
+  if (lastSlashIdx !== -1) {
+    const prefix = raw.slice(0, lastSlashIdx).trim();
+    const tail = raw.slice(lastSlashIdx + 1).trim();
+    if (/^\d+$/.test(tail)) {
+      return {
+        hasNumericSuffix: true,
+        prefix,
+        sequenceNumber: parseInt(tail, 10),
+        raw,
+      };
+    }
+  }
+
+  // Support hyphenated KMU format (e.g. 2026-KMU-RCNS-001) safely without failing
+  const match = raw.match(KMU_REGISTRATION_REGEX);
+  if (match) {
+    const lastDashIdx = raw.lastIndexOf('-');
+    const prefix = lastDashIdx !== -1 ? raw.slice(0, lastDashIdx).trim() : match[1];
+    return {
+      hasNumericSuffix: true,
+      prefix,
+      sequenceNumber: parseInt(match[2], 10),
+      raw,
+    };
+  }
+
+  return {
+    hasNumericSuffix: false,
+    prefix: '',
+    sequenceNumber: Number.MAX_SAFE_INTEGER,
+    raw,
+  };
+}
+
+/**
+ * Pure comparator for KMU Registration Numbers:
+ * - Valid numeric-suffix entries precede missing/invalid entries
+ * - Distinct prefixes/years stay consistently grouped
+ * - Final numeric sequence compares strictly numerically (1, 2, ..., 9, 10, 11, 12)
+ */
+export function compareKmuRegistrationNumbers(
+  regA?: string | null,
+  regB?: string | null,
+  fallbackNameA?: string | null,
+  fallbackNameB?: string | null
+): number {
+  const keyA = extractKmuSortKey(regA);
+  const keyB = extractKmuSortKey(regB);
+
+  if (keyA.hasNumericSuffix !== keyB.hasNumericSuffix) {
+    return keyA.hasNumericSuffix ? -1 : 1;
+  }
+
+  if (keyA.hasNumericSuffix && keyB.hasNumericSuffix) {
+    if (keyA.prefix !== keyB.prefix) {
+      return keyA.prefix.localeCompare(keyB.prefix, undefined, {
+        numeric: true,
+        sensitivity: 'base',
+      });
+    }
+    if (keyA.sequenceNumber !== keyB.sequenceNumber) {
+      return keyA.sequenceNumber - keyB.sequenceNumber;
+    }
+    if (keyA.raw !== keyB.raw) {
+      return keyA.raw.localeCompare(keyB.raw);
+    }
+  } else {
+    const rawCmp = keyA.raw.localeCompare(keyB.raw, undefined, { sensitivity: 'base' });
+    if (rawCmp !== 0) return rawCmp;
+  }
+
+  const nameA = (fallbackNameA || '').trim();
+  const nameB = (fallbackNameB || '').trim();
+  return nameA.localeCompare(nameB, undefined, { sensitivity: 'base' });
+}
+
+/**
+ * Returns a new array of student/result/roster items sorted numerically by KMU Registration Number.
+ */
+export function sortStudentsByKmuRegistration<
+  T extends { kmuRegistrationNo?: string | null; name?: string | null; studentName?: string | null }
+>(items: T[]): T[] {
+  return [...items].sort((a, b) =>
+    compareKmuRegistrationNumbers(
+      a.kmuRegistrationNo,
+      b.kmuRegistrationNo,
+      a.name || a.studentName,
+      b.name || b.studentName
+    )
+  );
+}

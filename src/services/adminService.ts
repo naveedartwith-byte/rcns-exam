@@ -23,6 +23,7 @@ import { app, firebaseConfig } from '../firebase/config';
 import { db } from '../firebase/firestore';
 import { auth } from '../firebase/auth';
 import { functions } from '../firebase/functions';
+import { clearAllTeachersCache } from './teacherService';
 import { normalizeKmuRegistration, generateKmuEmail } from '../utils/kmuRegistration';
 import type { AdminProfile, StorageMetrics, AdminDashboardStats } from '../types/admin';
 import type { TeacherProfile } from '../types/teacher';
@@ -143,6 +144,7 @@ export const adminService = {
     await batch.commit();
 
     // Invalidate dashboard caches to immediately reflect new faculty count
+    clearAllTeachersCache();
     clearAdminDashboardStatsCache();
     clearStorageMetricsCache();
 

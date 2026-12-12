@@ -13,7 +13,13 @@ import {
 import { db } from '../firebase/firestore';
 import type { Assignment, AssignmentStatus, ExamLockAuditEntry } from '../types/assignment';
 import type { Exam } from '../types/exam';
-import { getEffectiveExamStatus, parseDateToMillis } from '../utils/dateTime';
+import {
+  getEffectiveExamStatus,
+  compareStudentPortalExams,
+} from '../utils/dateTime';
+import { sortStudentsByKmuRegistration } from '../utils/kmuRegistration';
+import { canTeacherAuthorizeResume, TAB_SWITCH_LOCK_REASON } from '../utils/examLockUtils';
+import { isAssignmentAlreadySubmitted } from '../utils/examAnswerNormalization';
 
 // In-memory cache for exam documents to prevent N+1 getDoc queries per student
 const examDocMemoryCache = new Map<string, { data: Exam; cachedAt: number }>();
@@ -73,6 +79,18 @@ export const assignmentService = {
   }): Promise<string> {
     const assignmentId = `${assignmentData.examId}_${assignmentData.studentId}`;
     const assignmentRef = doc(db, 'assignments', assignmentId);
+
+    const existingSnap = await getDoc(assignmentRef).catch(() => null);
+    if (existingSnap?.exists()) {
+      const existingData = existingSnap.data();
+      if (
+        existingData.status === 'started' ||
+        existingData.startedAt ||
+        isAssignmentAlreadySubmitted(existingData)
+      ) {
+        return assignmentId;
+      }
+    }
 
     const docPayload: Record<string, any> = {
       id: assignmentId,
@@ -200,15 +218,29 @@ export const assignmentService = {
       };
     }
 
-    // 3. Batch commit assignments
+    // 3. Batch commit assignments (never overwrite started/submitted/graded attempts)
+    const existingAssignments = await this.getAssignmentsByExamId(params.examId);
+    const existingById = new Map(existingAssignments.map((a) => [a.id, a]));
+
     const batchWriter = writeBatch(db);
+    let writeCount = 0;
     for (const student of matchingStudents) {
       const studentUid = (student.uid || student.docId) as string;
       if (!studentUid) continue;
 
       const assignmentId = `${params.examId}_${studentUid}`;
-      const aRef = doc(db, 'assignments', assignmentId);
+      const existingAssign = existingById.get(assignmentId);
+      if (
+        existingAssign &&
+        (existingAssign.status === 'started' ||
+          existingAssign.startedAt ||
+          isAssignmentAlreadySubmitted(existingAssign))
+      ) {
+        continue;
+      }
 
+      const aRef = doc(db, 'assignments', assignmentId);
+      writeCount++;
       batchWriter.set(
         aRef,
         {
@@ -229,15 +261,17 @@ export const assignmentService = {
       );
     }
 
-    try {
-      await batchWriter.commit();
-    } catch (batchErr: any) {
-      if (batchErr?.code === 'permission-denied') {
-        throw new Error(
-          'Missing or insufficient permissions: Assignment authorization failed. Only faculty and administrators can assign exams.'
-        );
+    if (writeCount > 0) {
+      try {
+        await batchWriter.commit();
+      } catch (batchErr: any) {
+        if (batchErr?.code === 'permission-denied') {
+          throw new Error(
+            'Missing or insufficient permissions: Assignment authorization failed. Only faculty and administrators can assign exams.'
+          );
+        }
+        throw batchErr;
       }
-      throw batchErr;
     }
 
     return {
@@ -276,11 +310,16 @@ export const assignmentService = {
             // Exclude drafts and archived exams
             if (examData.status !== 'draft' && examData.status !== 'archived') {
               const effectiveStatus = getEffectiveExamStatus(examData);
+              const effectiveAssignStatus = isAssignmentAlreadySubmitted(assign)
+                ? assign.status === 'graded'
+                  ? 'graded'
+                  : 'submitted'
+                : assign.status;
               resultExamMap.set(examData.id, {
                 ...examData,
                 status: effectiveStatus,
                 assignmentId: assign.id,
-                assignmentStatus: assign.status,
+                assignmentStatus: effectiveAssignStatus,
               });
             }
           }
@@ -338,20 +377,8 @@ export const assignmentService = {
       }
     }
 
-    // Step 3: Sort exams: Active first, then Upcoming, then Completed; within each, NEWEST assigned/created first (Requirement #9)
-    const sorted = Array.from(resultExamMap.values()).sort((a, b) => {
-      const order: Record<string, number> = { active: 1, scheduled: 2, completed: 3 };
-      const rankA = order[a.status] || 4;
-      const rankB = order[b.status] || 4;
-      if (rankA !== rankB) return rankA - rankB;
-
-      // Secondary sort: Newest first (descending by assignedAt, createdAt, updatedAt, or startAt)
-      const timeA = parseDateToMillis((a as any).assignedAt || a.createdAt || a.updatedAt || a.startAt) || 0;
-      const timeB = parseDateToMillis((b as any).assignedAt || b.createdAt || b.updatedAt || b.startAt) || 0;
-      return timeB - timeA;
-    });
-
-    return sorted;
+    // Step 3: Active first, Upcoming sorted by nearest startAt first, Completed newest first
+    return Array.from(resultExamMap.values()).sort(compareStudentPortalExams);
   },
 
   /**
@@ -492,10 +519,92 @@ export const assignmentService = {
     try {
       const q = query(assignmentsCol, where('examId', '==', examId));
       const snapshot = await getDocs(q);
-      return snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Assignment));
+      return sortStudentsByKmuRegistration(
+        snapshot.docs.map((d) => ({ id: d.id, ...d.data() } as Assignment))
+      );
     } catch (err) {
       console.error('Error fetching exam candidate roster:', err);
       return [];
+    }
+  },
+
+  /**
+   * Automatically locks a candidate's active exam attempt upon leaving the exam tab.
+   * Performs 1 single Firestore write (0 reads) while preserving all answers and remaining time.
+   * Uses updateDoc so immutable metadata fields on existing assignments are never modified.
+   */
+  async lockOnTabSwitch(params: {
+    examId: string;
+    studentId: string;
+    tabSwitchCount: number;
+    answers?: Record<string, string | number>;
+    answersCount?: number;
+    writtenAnswers?: Record<string, any>;
+    writtenAnswersCount?: number;
+    currentQuestionIndex?: number;
+    timeLeftSeconds?: number;
+    activeExamSection?: 'mcq' | 'written';
+    flaggedQuestions?: Record<number, boolean>;
+    shuffledQuestionIds?: string[];
+    reason?: string;
+  }): Promise<void> {
+    if (!params.examId || !params.studentId) return;
+    const assignmentId = `${params.examId}_${params.studentId}`;
+    const assignRef = doc(db, 'assignments', assignmentId);
+    const lockTimestamp = new Date().toISOString();
+    const lockReason = (params.reason || TAB_SWITCH_LOCK_REASON).trim();
+
+    const updatePayload: Record<string, any> = {
+      status: 'started',
+      isLocked: true,
+      lockedAt: lockTimestamp,
+      lockReason,
+      tabSwitchCount: params.tabSwitchCount,
+      lastActiveAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    if (params.answers !== undefined) updatePayload.answers = params.answers;
+    if (params.answersCount !== undefined) updatePayload.answersCount = params.answersCount;
+    if (params.writtenAnswers !== undefined) updatePayload.writtenAnswers = params.writtenAnswers;
+    if (params.writtenAnswersCount !== undefined) {
+      updatePayload.writtenAnswersCount = params.writtenAnswersCount;
+    }
+    if (params.currentQuestionIndex !== undefined) {
+      updatePayload.currentQuestionIndex = params.currentQuestionIndex;
+    }
+    if (params.timeLeftSeconds !== undefined) {
+      updatePayload.timeLeftSeconds = params.timeLeftSeconds;
+    }
+    if (params.activeExamSection !== undefined) {
+      updatePayload.activeExamSection = params.activeExamSection;
+    }
+    if (params.flaggedQuestions !== undefined) {
+      updatePayload.flaggedQuestions = params.flaggedQuestions;
+    }
+    if (params.shuffledQuestionIds !== undefined) {
+      updatePayload.shuffledQuestionIds = params.shuffledQuestionIds;
+    }
+
+    try {
+      await updateDoc(assignRef, updatePayload);
+    } catch (err: any) {
+      // Only if assignment doc did not exist yet, initialize it cleanly as locked
+      if (err?.code === 'not-found') {
+        await setDoc(
+          assignRef,
+          {
+            id: assignmentId,
+            examId: params.examId,
+            studentId: params.studentId,
+            ...updatePayload,
+            startedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      } else {
+        console.warn('Tab-switch lock persistence notice:', err);
+      }
     }
   },
 
@@ -592,9 +701,24 @@ export const assignmentService = {
     actorId: string;
     actorName: string;
     actorRole: 'teacher' | 'admin';
+    actorEmail?: string;
+    exam?: Exam | null;
     reason?: string;
   }): Promise<{ success: boolean; message: string }> {
-    const { examId, studentId, actorId, actorName, actorRole, reason } = params;
+    const { examId, studentId, actorId, actorName, actorRole, actorEmail, exam, reason } = params;
+
+    // Verify authorization: only admin or exam's authorized teacher may resume
+    let examForAuth = exam;
+    if (!examForAuth && actorRole === 'teacher') {
+      const examSnap = await getDoc(doc(db, 'exams', examId)).catch(() => null);
+      if (examSnap?.exists()) {
+        examForAuth = { id: examSnap.id, ...examSnap.data() } as Exam;
+      }
+    }
+    if (!canTeacherAuthorizeResume({ actorRole, actorId, actorEmail, exam: examForAuth })) {
+      throw new Error('Unauthorized: You are not permitted to resume this examination attempt.');
+    }
+
     const assignmentId = `${examId}_${studentId}`;
     const assignRef = doc(db, 'assignments', assignmentId);
     const assignSnap = await getDoc(assignRef);

@@ -445,6 +445,33 @@ input, select, textarea {
   .class-results-table th:nth-child(11), .class-results-table td:nth-child(11) { width: 7% !important; text-align: center !important; font-weight: 700 !important; }
   .class-results-table th:nth-child(12), .class-results-table td:nth-child(12) { width: 8% !important; text-align: center !important; font-weight: 700 !important; }
 
+  /* Proportional Column Widths & Handwritten Signature Row Spacing for Admin Attendance Sheet */
+  .a4-print-sheet .attendance-sheet-table {
+    font-size: 9pt !important;
+    line-height: 1.3 !important;
+  }
+  .a4-print-sheet .attendance-sheet-table th {
+    padding: 7px 6px !important;
+    font-size: 8.5pt !important;
+    text-align: left !important;
+  }
+  .a4-print-sheet .attendance-sheet-table th:nth-child(1),
+  .a4-print-sheet .attendance-sheet-table th:nth-child(5) {
+    text-align: center !important;
+  }
+  .a4-print-sheet .attendance-sheet-table td {
+    padding: 8px 6px !important;
+    font-size: 9pt !important;
+    height: 36px !important;
+    vertical-align: middle !important;
+    border: 1px solid #94a3b8 !important;
+  }
+  .attendance-sheet-table th:nth-child(1), .attendance-sheet-table td:nth-child(1) { width: 7% !important; text-align: center !important; font-weight: 700 !important; }
+  .attendance-sheet-table th:nth-child(2), .attendance-sheet-table td:nth-child(2) { width: 23% !important; font-family: monospace !important; font-weight: 700 !important; }
+  .attendance-sheet-table th:nth-child(3), .attendance-sheet-table td:nth-child(3) { width: 23% !important; font-weight: 600 !important; }
+  .attendance-sheet-table th:nth-child(4), .attendance-sheet-table td:nth-child(4) { width: 22% !important; }
+  .attendance-sheet-table th:nth-child(5), .attendance-sheet-table td:nth-child(5) { width: 25% !important; }
+
   /* Compact Badges in Print */
   .a4-print-sheet .badge,
   .class-results-table span {

@@ -10,6 +10,13 @@ import {
 import { db } from '../firebase/firestore';
 import type { TeacherProfile } from '../types/teacher';
 
+let cachedAllTeachers: { list: TeacherProfile[]; cachedAt: number } | null = null;
+let inFlightAllTeachersPromise: Promise<TeacherProfile[]> | null = null;
+
+export function clearAllTeachersCache() {
+  cachedAllTeachers = null;
+}
+
 export const teacherService = {
   /**
    * Retrieves a teacher's profile by UID.
@@ -35,15 +42,36 @@ export const teacherService = {
       ...data,
       updatedAt: serverTimestamp(),
     });
+    clearAllTeachersCache();
   },
 
   /**
-   * Retrieves all teacher profiles.
+   * Retrieves all teacher profiles with in-flight deduplication and safe 3-minute memory caching.
    */
-  async getAllTeachers(): Promise<TeacherProfile[]> {
-    const teachersCol = collection(db, 'teachers');
-    const snapshot = await getDocs(teachersCol);
-    return snapshot.docs.map((docSnap) => docSnap.data() as TeacherProfile);
+  async getAllTeachers(forceRefresh: boolean = false): Promise<TeacherProfile[]> {
+    if (!forceRefresh && cachedAllTeachers && Date.now() - cachedAllTeachers.cachedAt < 3 * 60 * 1000) {
+      return cachedAllTeachers.list;
+    }
+    if (inFlightAllTeachersPromise) {
+      return inFlightAllTeachersPromise;
+    }
+
+    inFlightAllTeachersPromise = (async () => {
+      try {
+        const teachersCol = collection(db, 'teachers');
+        const snapshot = await getDocs(teachersCol);
+        const list = snapshot.docs.map((docSnap) => {
+          const data = docSnap.data() as TeacherProfile;
+          return { ...data, uid: data.uid || docSnap.id };
+        });
+        cachedAllTeachers = { list, cachedAt: Date.now() };
+        return list;
+      } finally {
+        inFlightAllTeachersPromise = null;
+      }
+    })();
+
+    return inFlightAllTeachersPromise;
   },
 
   /**
@@ -71,6 +99,7 @@ export const teacherService = {
     batch.delete(teacherRef);
     batch.delete(userRef);
     await batch.commit();
+    clearAllTeachersCache();
   },
 };
 

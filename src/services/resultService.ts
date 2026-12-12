@@ -39,6 +39,7 @@ import {
   sortResultsNewestFirst,
   reconcileExamResultsWithAssignments,
 } from '../utils/resultReconciliation';
+import { isAssignmentAlreadySubmitted } from '../utils/examAnswerNormalization';
 
 export { checkAnswerMatch, reconcileExamResultsWithAssignments };
 
@@ -242,13 +243,12 @@ export const resultService = {
       console.warn('Error loading student results from results collection:', resultsErr);
     }
 
-    // Also look for pending submitted assignments
+    // Also look for pending or unrecorded submitted assignments (even if cohort re-assign touched status)
     try {
       const assignmentsCol = collection(db, 'assignments');
       const qAssign = query(
         assignmentsCol,
-        where('studentId', '==', studentId),
-        where('status', '==', 'submitted')
+        where('studentId', '==', studentId)
       );
       const assignSnap = await getDocs(qAssign);
 
@@ -256,6 +256,7 @@ export const resultService = {
 
       for (const assignDoc of assignSnap.docs) {
         const assignData = assignDoc.data();
+        if (!isAssignmentAlreadySubmitted(assignData)) continue;
         if (!finalizedExamIds.has(assignData.examId)) {
           // Attempt automatic grading with master questions lookup
           let autoGradedResult: Result | null = null;
@@ -272,7 +273,7 @@ export const resultService = {
                   examId: assignData.examId,
                   studentId,
                   studentName: assignData.studentName || 'Student Candidate',
-                  kmuRegistrationNo: assignData.kmuRegistrationNo,
+                  kmuRegistrationNo: assignData.kmuRegistrationNo || '',
                   examTitle: assignData.examTitle || examData?.title || 'Academic Examination',
                   examType: assignData.examType || examData?.type || 'exam',
                   subject: assignData.subject || examData?.subject || 'Clinical Assessment',
@@ -283,7 +284,7 @@ export const resultService = {
                   totalMarks: mcqScored.totalMarks || Number(assignData.totalMarks) || 100,
                   percentage: mcqScored.percentage,
                   passed: mcqScored.passed,
-                  grade: mcqScored.grade,
+                  grade: mcqScored.grade || calculateKmuGrade(mcqScored.percentage),
                   status: 'graded',
                   answersCount: mcqScored.answersCount,
                   correctCount: mcqScored.correctCount,
@@ -515,10 +516,6 @@ export const resultService = {
 
     const totalMarks = Number(examData?.totalMarks) || 100;
     const sanitizedWrittenQs = examData?.sanitizedWrittenQuestions || [];
-    const hasWrittenSection = Boolean(
-      (Array.isArray(sanitizedWrittenQs) && sanitizedWrittenQs.length > 0) ||
-      Object.keys(cleanWrittenAnswers).length > 0
-    );
 
     // Accurate answeredCount: Count unique question entries without double-counting index + ID keys
     let answeredCount = 0;
@@ -562,61 +559,110 @@ export const resultService = {
     const assignmentId = `${params.examId}_${params.studentId}`;
     const assignRef = doc(db, 'assignments', assignmentId);
 
-    // Primary attempt: updateDoc targeting only permitted mutable submission fields
-    const updatePayload: Record<string, any> = {
-      status: 'submitted',
-      submittedAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-      answers: cleanAnswers,
-      answersCount: answeredCount,
-    };
-    if (resolvedStudentName && resolvedStudentName !== 'Student Candidate') {
-      updatePayload.studentName = resolvedStudentName;
-    }
-    if (resolvedKmuReg) {
-      updatePayload.kmuRegistrationNo = resolvedKmuReg;
-    }
-    if (resolvedFatherName) {
-      updatePayload.fatherName = resolvedFatherName;
-    }
-    if (Object.keys(cleanWrittenAnswers).length > 0) {
-      updatePayload.writtenAnswers = cleanWrittenAnswers;
-      updatePayload.writtenAnswersCount = writtenAnswersCount;
+    const existingAssignSnap = await getDoc(assignRef).catch(() => null);
+    const existingAssign = existingAssignSnap?.exists() ? existingAssignSnap.data() : null;
+
+    if (existingAssign?.isLocked === true) {
+      throw new Error('Your examination attempt is currently locked by the invigilator. Please contact your examiner.');
     }
 
-    try {
-      await updateDoc(assignRef, updatePayload);
-    } catch (assignUpdateErr) {
-      console.warn('Assignment updateDoc notice, attempting setDoc merge fallback:', assignUpdateErr);
-      try {
-        const fullPayload: Record<string, any> = {
-          id: assignmentId,
-          examId: params.examId,
-          studentId: params.studentId,
-          studentName: resolvedStudentName || 'Student Candidate',
-          kmuRegistrationNo: resolvedKmuReg || '',
-          fatherName: resolvedFatherName || '',
-          examTitle: params.examTitle || examData?.title || 'Academic Examination',
-          examType: (params.examType as any) || examData?.type || 'exam',
-          subject: params.subject || examData?.subject || 'Clinical Assessment',
-          program: params.program || examData?.program || '',
-          semester: params.semester || examData?.semester || '',
-          batch: params.batch || examData?.batch || '',
-          status: 'submitted',
-          submittedAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-          answers: cleanAnswers,
-          answersCount: answeredCount,
-          totalMarks,
-        };
-        if (Object.keys(cleanWrittenAnswers).length > 0) {
-          fullPayload.writtenAnswers = cleanWrittenAnswers;
-          fullPayload.writtenAnswersCount = writtenAnswersCount;
+    const alreadySubmittedAssign = isAssignmentAlreadySubmitted(existingAssign);
+
+    // If an assignment already has a recorded submission, preserve the original saved answers
+    // as the authoritative source of truth and never overwrite them with duplicate submit payloads.
+    const effectiveAnswers =
+      alreadySubmittedAssign && existingAssign?.answers && Object.keys(existingAssign.answers).length > 0
+        ? existingAssign.answers
+        : cleanAnswers;
+    const effectiveWrittenAnswers =
+      alreadySubmittedAssign &&
+      existingAssign?.writtenAnswers &&
+      Object.keys(existingAssign.writtenAnswers).length > 0
+        ? existingAssign.writtenAnswers
+        : cleanWrittenAnswers;
+    const effectiveAnsweredCount =
+      alreadySubmittedAssign && existingAssign?.answersCount !== undefined
+        ? Number(existingAssign.answersCount) || answeredCount
+        : answeredCount;
+    const effectiveWrittenCount = Object.keys(effectiveWrittenAnswers).length;
+    const effectiveHasWritten = Boolean(
+      (Array.isArray(sanitizedWrittenQs) && sanitizedWrittenQs.length > 0) ||
+        effectiveWrittenCount > 0
+    );
+
+    if (alreadySubmittedAssign) {
+      // Repair reverted status if needed without touching answers or submittedAt
+      if (existingAssign && existingAssign.status !== 'submitted' && existingAssign.status !== 'graded') {
+        try {
+          await updateDoc(assignRef, {
+            status: 'submitted',
+            updatedAt: serverTimestamp(),
+          });
+        } catch (statusRepairErr) {
+          console.warn('[resultService] Non-fatal status repair notice:', statusRepairErr);
         }
-        await setDoc(assignRef, fullPayload, { merge: true });
-      } catch (assignSetErr) {
-        console.error('Assignment submission record error:', assignSetErr);
-        throw new Error('Failed to record examination submission. Please verify your connection and retry.');
+      }
+    } else {
+      const updatePayload: Record<string, any> = {
+        status: 'submitted',
+        submittedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        answers: cleanAnswers,
+        answersCount: answeredCount,
+      };
+      // Preserve existing assignment identity fields to satisfy Firestore immutability rules
+      if (!existingAssign?.studentName && resolvedStudentName && resolvedStudentName !== 'Student Candidate') {
+        updatePayload.studentName = resolvedStudentName;
+      }
+      if (!existingAssign?.kmuRegistrationNo && resolvedKmuReg) {
+        updatePayload.kmuRegistrationNo = resolvedKmuReg;
+      }
+      if (!existingAssign?.fatherName && resolvedFatherName) {
+        updatePayload.fatherName = resolvedFatherName;
+      }
+      if (Object.keys(cleanWrittenAnswers).length > 0) {
+        updatePayload.writtenAnswers = cleanWrittenAnswers;
+        updatePayload.writtenAnswersCount = writtenAnswersCount;
+      }
+
+      if (existingAssign) {
+        try {
+          await updateDoc(assignRef, updatePayload);
+        } catch (assignUpdateErr) {
+          console.error('Assignment updateDoc submission error:', assignUpdateErr);
+          throw new Error('Failed to record examination submission. Please verify your connection and retry.');
+        }
+      } else {
+        try {
+          const fullPayload: Record<string, any> = {
+            id: assignmentId,
+            examId: params.examId,
+            studentId: params.studentId,
+            studentName: resolvedStudentName || 'Student Candidate',
+            kmuRegistrationNo: resolvedKmuReg || '',
+            fatherName: resolvedFatherName || '',
+            examTitle: params.examTitle || examData?.title || 'Academic Examination',
+            examType: (params.examType as any) || examData?.type || 'exam',
+            subject: params.subject || examData?.subject || 'Clinical Assessment',
+            program: params.program || examData?.program || '',
+            semester: params.semester || examData?.semester || '',
+            batch: params.batch || examData?.batch || '',
+            status: 'submitted',
+            submittedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+            answers: cleanAnswers,
+            answersCount: answeredCount,
+            totalMarks,
+          };
+          if (Object.keys(cleanWrittenAnswers).length > 0) {
+            fullPayload.writtenAnswers = cleanWrittenAnswers;
+            fullPayload.writtenAnswersCount = writtenAnswersCount;
+          }
+          await setDoc(assignRef, fullPayload);
+        } catch (assignSetErr) {
+          console.error('Assignment submission record error:', assignSetErr);
+          throw new Error('Failed to record examination submission. Please verify your connection and retry.');
+        }
       }
     }
 
@@ -701,10 +747,12 @@ export const resultService = {
     // When Cloud Functions are not active or in local dev, the assignment is already saved.
     // Calculate objective MCQ marks if questions collection is accessible to authorized user
     let mcqScored: any = null;
+    let masterQsCount = 0;
     try {
       const masterQs = await getMasterQuestionsForExam(params.examId, examData);
+      masterQsCount = masterQs.length;
       if (masterQs.length > 0) {
-        mcqScored = gradeExamSubmission(masterQs, cleanAnswers, examData?.passingMarks);
+        mcqScored = gradeExamSubmission(masterQs, effectiveAnswers, examData?.passingMarks);
       }
     } catch (fallbackErr) {
       console.warn('[resultService] Fallback grading notice:', fallbackErr);
@@ -714,15 +762,21 @@ export const resultService = {
     const percentage = mcqScored ? mcqScored.percentage : 0;
     const passed = mcqScored ? mcqScored.passed : false;
     const correctCount = mcqScored ? mcqScored.correctCount : 0;
-    const status: 'pending' | 'graded' = hasWrittenSection ? 'pending' : (mcqScored ? 'graded' : 'pending');
+    const status: 'pending' | 'graded' = effectiveHasWritten ? 'pending' : (mcqScored ? 'graded' : 'pending');
 
-    const totalMCQs = mcqScored ? mcqScored.totalQuestions : (examData?.questionsCount || answeredCount);
+    const totalMCQs =
+      masterQsCount > 0
+        ? masterQsCount
+        : Number(examData?.questionsCount) ||
+          Number(examData?.questionCount) ||
+          (Array.isArray(examData?.sanitizedQuestions) ? examData.sanitizedQuestions.length : 0) ||
+          effectiveAnsweredCount;
     const correctMCQs = correctCount;
-    const answeredMCQs = answeredCount;
+    const answeredMCQs = mcqScored ? mcqScored.answersCount : effectiveAnsweredCount;
     const incorrectMCQs = Math.max(0, answeredMCQs - correctMCQs);
     const unansweredMCQs = Math.max(0, totalMCQs - answeredMCQs);
     const totalWrittenQuestions = Array.isArray(sanitizedWrittenQs) ? sanitizedWrittenQs.length : 0;
-    const writtenUnansweredCount = Math.max(0, totalWrittenQuestions - writtenAnswersCount);
+    const writtenUnansweredCount = Math.max(0, totalWrittenQuestions - effectiveWrittenCount);
 
     const resultData: Result = {
       id: resultId,
@@ -741,10 +795,10 @@ export const resultService = {
       totalMarks,
       percentage,
       passed,
-      grade: mcqScored ? mcqScored.grade : calculateKmuGrade(percentage),
+      grade: mcqScored?.grade || calculateKmuGrade(percentage),
       mcqMarks: marks,
       mcqTotalMarks: mcqScored ? mcqScored.totalMarks : totalMarks,
-      answersCount: answeredCount,
+      answersCount: answeredMCQs,
       correctCount,
       totalQuestions: totalMCQs + totalWrittenQuestions,
       totalMCQs,
@@ -755,12 +809,15 @@ export const resultService = {
       totalObjectiveMarks: mcqScored ? mcqScored.totalMarks : totalMarks,
       obtainedObjectiveMarks: marks,
       totalWrittenQuestions,
-      writtenAnsweredCount: writtenAnswersCount,
+      writtenAnsweredCount: effectiveWrittenCount,
       writtenUnansweredCount,
-      requiresWrittenGrading: hasWrittenSection,
-      answers: cleanAnswers,
-      writtenAnswers: cleanWrittenAnswers,
-      submittedAt: new Date().toISOString() as any,
+      requiresWrittenGrading: effectiveHasWritten,
+      answers: effectiveAnswers,
+      writtenAnswers: effectiveWrittenAnswers,
+      submittedAt:
+        alreadySubmittedAssign && existingAssign?.submittedAt
+          ? existingAssign.submittedAt
+          : (new Date().toISOString() as any),
       status,
     };
 

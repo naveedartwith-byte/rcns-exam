@@ -24,7 +24,11 @@ import {
 import { MOCK_PROGRAMS, MOCK_SEMESTERS, MOCK_BATCHES } from '../../mock/mockData';
 import { studentService, clearStudentProfilesCache } from '../../services/studentService';
 import { adminService } from '../../services/adminService';
-import { isValidKmuRegistration, generateKmuEmail } from '../../utils/kmuRegistration';
+import {
+  isValidKmuRegistration,
+  generateKmuEmail,
+  sortStudentsByKmuRegistration,
+} from '../../utils/kmuRegistration';
 import type { StudentProfile } from '../../types/student';
 
 export const AdminStudentsPage: React.FC = () => {
@@ -98,20 +102,26 @@ export const AdminStudentsPage: React.FC = () => {
     return list;
   }, [students]);
 
-  const filteredStudents = students.filter((s) => {
-    if (batchFilter !== 'all' && (s.batch || '').trim().toLowerCase() !== batchFilter.trim().toLowerCase()) return false;
-    if (semesterFilter !== 'all' && s.semester !== semesterFilter) return false;
-    if (programFilter !== 'all' && s.program !== programFilter) return false;
-    if (statusFilter !== 'all' && s.status !== statusFilter) return false;
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      const matchName = s.name.toLowerCase().includes(q);
-      const matchKmu = s.kmuRegistrationNo.toLowerCase().includes(q);
-      const matchEmail = (s.email || '').toLowerCase().includes(q);
-      if (!matchName && !matchKmu && !matchEmail) return false;
-    }
-    return true;
-  });
+  const filteredStudents = useMemo(
+    () =>
+      sortStudentsByKmuRegistration(
+        students.filter((s) => {
+          if (batchFilter !== 'all' && (s.batch || '').trim().toLowerCase() !== batchFilter.trim().toLowerCase()) return false;
+          if (semesterFilter !== 'all' && s.semester !== semesterFilter) return false;
+          if (programFilter !== 'all' && s.program !== programFilter) return false;
+          if (statusFilter !== 'all' && s.status !== statusFilter) return false;
+          if (searchQuery.trim()) {
+            const q = searchQuery.toLowerCase();
+            const matchName = s.name.toLowerCase().includes(q);
+            const matchKmu = s.kmuRegistrationNo.toLowerCase().includes(q);
+            const matchEmail = (s.email || '').toLowerCase().includes(q);
+            if (!matchName && !matchKmu && !matchEmail) return false;
+          }
+          return true;
+        })
+      ),
+    [students, batchFilter, semesterFilter, programFilter, statusFilter, searchQuery]
+  );
 
   const handleOpenAddModal = () => {
     setSaveError(null);
