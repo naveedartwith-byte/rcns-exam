@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { Logo, Avatar, Dropdown } from '../components/ui';
+import { TopperAnnouncementStrip } from '../components/student/TopperAnnouncementStrip';
 
 export interface NavItem {
   label: string;
@@ -432,6 +433,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
             />
           </div>
         </header>
+
+        {/* Student Portal Slim Animated Topper Announcement Strip */}
+        {role === 'student' && <TopperAnnouncementStrip />}
 
         {/* Page Content Outlet */}
         <main style={{ flex: 1, padding: '1.75rem 2rem', maxWidth: '1440px', width: '100%', margin: '0 auto', boxSizing: 'border-box' }}>

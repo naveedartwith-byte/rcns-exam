@@ -22,6 +22,7 @@ import { resultService } from '../../services/resultService';
 import { teacherService } from '../../services/teacherService';
 import { calculateCategoryPerformance } from '../../utils/academicAnalytics';
 import { computeConductedExamStatistics } from '../../utils/examAnalytics';
+import { topperService } from '../../services/topperService';
 import { StorageUsageCard } from '../../components/admin/StorageUsageCard';
 import type { AdminDashboardStats } from '../../types/admin';
 import type { Exam } from '../../types/exam';
@@ -62,6 +63,8 @@ export const AdminDashboardPage: React.FC = () => {
           setExams(examsData);
           setResults(resultsData);
           setTeachers(teachersData);
+          // Sync settings/cohortToppers from already-fetched Admin data (0 extra exam/result reads)
+          topperService.syncCohortToppersFromAdmin(examsData, resultsData).catch(() => {});
         }
       } catch (err) {
         console.error('Error fetching admin dashboard stats:', err);

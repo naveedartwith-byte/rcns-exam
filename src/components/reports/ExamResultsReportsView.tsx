@@ -31,6 +31,7 @@ import { questionService } from '../../services/questionService';
 import { studentService } from '../../services/studentService';
 import { formatPakistanDateTime } from '../../utils/dateTime';
 import { sortStudentsByKmuRegistration } from '../../utils/kmuRegistration';
+import { topperService } from '../../services/topperService';
 import { exportExamResultsToExcel, type WrongMCQExportItem } from '../../utils/excelExport';
 import { checkAnswerMatch } from '../../utils/secureGrading';
 import type { Exam } from '../../types/exam';
@@ -229,6 +230,15 @@ export const ExamResultsReportsView: React.FC<ExamResultsReportsViewProps> = ({ 
             setSelectedStudentResult(reconciledResults[0]);
           } else {
             setSelectedStudentResult(null);
+          }
+          if (userRole === 'admin' && selectedExam) {
+            topperService
+              .syncSingleExamCategoryFromAdminReport({
+                exams,
+                selectedExam,
+                examResults: reconciledResults,
+              })
+              .catch(() => {});
           }
         }
       } catch (err: any) {
