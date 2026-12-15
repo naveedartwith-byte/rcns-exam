@@ -129,3 +129,120 @@ export function buildNormalizedMcqAnswers(
 
   return { normalizedMcqAnswers, answeredCount };
 }
+
+/**
+ * Checks whether a submitted answers map contains any Firestore question-ID keys
+ * belonging to the provided master questions.
+ */
+export function hasAnyQuestionIdKey(
+  answers: Record<string | number, any> | undefined | null,
+  questions: Array<{ id?: string }> | undefined | null
+): boolean {
+  if (!answers || typeof answers !== 'object' || !Array.isArray(questions)) {
+    return false;
+  }
+  return questions.some((q) => Boolean(q?.id && answers[q.id] !== undefined));
+}
+
+/**
+ * Resolves a candidate's submitted answer for a specific master question on result/report views.
+ * - Strictly prioritizes `question.id` over array index/order keys so shuffled sessions
+ *   never display another question's numeric answer.
+ * - When `hasQuestionIdKeys` is true, an unanswered `question.id` returns `undefined`
+ *   instead of falling back to colliding numeric keys.
+ */
+export function resolveStoredQuestionAnswer(
+  answers: Record<string | number, any> | undefined | null,
+  question: { id?: string; order?: number },
+  idx: number,
+  hasQuestionIdKeys?: boolean
+): string | number | undefined {
+  if (!answers || typeof answers !== 'object') return undefined;
+
+  if (question?.id) {
+    const byId = answers[question.id];
+    if (isValidSelectedAnswer(byId)) {
+      return byId;
+    }
+    if (byId !== undefined || hasQuestionIdKeys) {
+      return undefined;
+    }
+  }
+
+  const fallbackKeys: Array<string | number | undefined> = [
+    idx,
+    String(idx),
+    `q-${idx + 1}`,
+    `q${idx + 1}`,
+    question?.order !== undefined ? question.order - 1 : undefined,
+    question?.order !== undefined ? String(question.order - 1) : undefined,
+    question?.order !== undefined ? `q-${question.order}` : undefined,
+    question?.order !== undefined ? `q${question.order}` : undefined,
+    question?.order,
+  ];
+
+  for (const key of fallbackKeys) {
+    if (key === undefined || key === null) continue;
+    const candidate = answers[key];
+    if (isValidSelectedAnswer(candidate)) {
+      return candidate;
+    }
+  }
+
+  return undefined;
+}
+
+/**
+ * Formats a candidate's stored MCQ selection into readable option text (e.g. "Option B: ...")
+ * or "Not Answered" when unanswered.
+ */
+export function formatOptionDisplayText(
+  rawAnswer: string | number | undefined | null,
+  options: any
+): string {
+  if (!isValidSelectedAnswer(rawAnswer)) {
+    return 'Not Answered';
+  }
+
+  const optsArray: any[] = Array.isArray(options)
+    ? options
+    : typeof options === 'object' && options !== null
+    ? [options.optionA, options.optionB, options.optionC, options.optionD].filter(
+        (v) => v !== undefined && v !== null
+      )
+    : [];
+
+  const extractOptText = (opt: any): string => {
+    if (opt === undefined || opt === null) return '';
+    if (typeof opt === 'string') return opt.trim();
+    if (typeof opt === 'number') return String(opt).trim();
+    return String(opt.text ?? opt.value ?? opt.label ?? opt.title ?? '').trim();
+  };
+
+  const trimmed = String(rawAnswer).trim();
+  const numIdx = Number(trimmed);
+  if (
+    trimmed !== '' &&
+    !Number.isNaN(numIdx) &&
+    Number.isInteger(numIdx) &&
+    numIdx >= 0 &&
+    numIdx < optsArray.length
+  ) {
+    const letter = String.fromCharCode(65 + numIdx);
+    const optText = extractOptText(optsArray[numIdx]);
+    return optText ? `Option ${letter}: ${optText}` : `Option ${letter}`;
+  }
+
+  const cleanLetter = trimmed.replace(/^OPTION\s+/i, '').trim().toUpperCase();
+  const letterMap: Record<string, number> = { A: 0, B: 1, C: 2, D: 3, E: 4 };
+  if (letterMap[cleanLetter] !== undefined) {
+    const letterIdx = letterMap[cleanLetter];
+    if (optsArray[letterIdx] !== undefined) {
+      const optText = extractOptText(optsArray[letterIdx]);
+      return optText ? `Option ${cleanLetter}: ${optText}` : `Option ${cleanLetter}`;
+    }
+    return `Option ${cleanLetter}`;
+  }
+
+  return trimmed;
+}

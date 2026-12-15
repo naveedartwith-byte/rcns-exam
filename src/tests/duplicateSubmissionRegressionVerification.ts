@@ -11,11 +11,16 @@
  */
 
 import assert from 'node:assert';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   buildNormalizedMcqAnswers,
+  formatOptionDisplayText,
+  hasAnyQuestionIdKey,
   isAssignmentAlreadySubmitted,
   remapRestoredAnswersToSessionOrder,
   resolveChosenAnswerValue,
+  resolveStoredQuestionAnswer,
 } from '../utils/examAnswerNormalization.ts';
 import { prepareStudentQuestions } from '../utils/shuffle.ts';
 import { gradeExamSubmission } from '../utils/secureGrading.ts';
@@ -190,6 +195,65 @@ it('4. isAssignmentAlreadySubmitted blocks reopening/re-verification even if sta
     }),
     true
   );
+});
+
+it('5. resolveStoredQuestionAnswer uses q.id strictly over colliding numeric idx & marks unanswered cleanly', () => {
+  const qs = [
+    { id: 'qA', order: 1, options: ['Alpha 1', 'Alpha 2', 'Alpha 3', 'Alpha 4'] },
+    { id: 'qB', order: 2, options: ['Beta 1', 'Beta 2', 'Beta 3', 'Beta 4'] },
+    { id: 'qC', order: 3, options: ['Gamma 1', 'Gamma 2', 'Gamma 3', 'Gamma 4'] },
+    { id: 'qD', order: 4, options: [{ text: 'Delta 1' }, { text: 'Delta 2' }, { text: 'Delta 3' }, { text: 'Delta 4' }] },
+  ];
+
+  // Legacy corrupted numeric keys ('0'..'3' all = 0) alongside true distinct q.id selections
+  const storedAnswers: Record<string | number, any> = {
+    '0': 0,
+    '1': 0,
+    '2': 0,
+    '3': 0,
+    qA: 2, // Option C
+    qB: 3, // Option D
+    // qC intentionally unanswered!
+    qD: 'B', // Letter format -> Option B
+  };
+
+  const hasQIds = hasAnyQuestionIdKey(storedAnswers, qs);
+  assert.strictEqual(hasQIds, true);
+
+  assert.strictEqual(resolveStoredQuestionAnswer(storedAnswers, qs[0], 0, hasQIds), 2);
+  assert.strictEqual(formatOptionDisplayText(2, qs[0].options), 'Option C: Alpha 3');
+
+  assert.strictEqual(resolveStoredQuestionAnswer(storedAnswers, qs[1], 1, hasQIds), 3);
+  assert.strictEqual(formatOptionDisplayText(3, qs[1].options), 'Option D: Beta 4');
+
+  // Unanswered question MUST stay undefined / "Not Answered", never hijack storedAnswers['2']!
+  assert.strictEqual(resolveStoredQuestionAnswer(storedAnswers, qs[2], 2, hasQIds), undefined);
+  assert.strictEqual(formatOptionDisplayText(undefined, qs[2].options), 'Not Answered');
+
+  assert.strictEqual(resolveStoredQuestionAnswer(storedAnswers, qs[3], 3, hasQIds), 'B');
+  assert.strictEqual(formatOptionDisplayText('B', qs[3].options), 'Option B: Delta 2');
+
+  // Legacy record with NO q.id keys falls back to index/order safely
+  const legacyNoIdAnswers = { '0': 1, '1': 2, 'q-3': 3 };
+  const legacyHasIds = hasAnyQuestionIdKey(legacyNoIdAnswers, qs);
+  assert.strictEqual(legacyHasIds, false);
+  assert.strictEqual(resolveStoredQuestionAnswer(legacyNoIdAnswers, qs[0], 0, legacyHasIds), 1);
+  assert.strictEqual(resolveStoredQuestionAnswer(legacyNoIdAnswers, qs[1], 1, legacyHasIds), 2);
+  assert.strictEqual(resolveStoredQuestionAnswer(legacyNoIdAnswers, qs[2], 2, legacyHasIds), 3);
+});
+
+it('6. ExamResultsReportsView uses resolveStoredQuestionAnswer cleanly in read-only breakdown & error analysis', () => {
+  const reportsSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/reports/ExamResultsReportsView.tsx'),
+    'utf8'
+  );
+  assert.strictEqual(
+    reportsSrc.includes('answers[idx] !== undefined ? answers[idx] : answers[q.id]'),
+    false,
+    'Old index-before-q.id bug must not exist anywhere in ExamResultsReportsView'
+  );
+  assert.ok(reportsSrc.includes('resolveStoredQuestionAnswer(answers, q, idx, hasQIdKeys)'));
+  assert.ok(reportsSrc.includes("w.studentAnswer || 'Not Answered'"));
 });
 
 console.log(`\nSummary: ${passedTests}/${totalTests} checks passed.`);

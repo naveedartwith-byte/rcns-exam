@@ -34,6 +34,12 @@ import { sortStudentsByKmuRegistration } from '../../utils/kmuRegistration';
 import { topperService } from '../../services/topperService';
 import { exportExamResultsToExcel, type WrongMCQExportItem } from '../../utils/excelExport';
 import { checkAnswerMatch } from '../../utils/secureGrading';
+import {
+  formatOptionDisplayText,
+  hasAnyQuestionIdKey,
+  isValidSelectedAnswer,
+  resolveStoredQuestionAnswer,
+} from '../../utils/examAnswerNormalization';
 import type { Exam } from '../../types/exam';
 import type { Result } from '../../types/result';
 import type { Assignment } from '../../types/assignment';
@@ -266,31 +272,33 @@ export const ExamResultsReportsView: React.FC<ExamResultsReportsViewProps> = ({ 
     return profile?.fatherName || 'N/A';
   };
 
+  // Helper to resolve stored answers map for a result (falls back to matching assignment in memory)
+  const getEffectiveResultAnswers = (r: Result): Record<string, any> => {
+    if (r.answers && Object.keys(r.answers).length > 0) {
+      return r.answers;
+    }
+    const matchingAssign = assignments.find(
+      (a) => a.studentId === r.studentId && (!r.examId || a.examId === r.examId)
+    );
+    return matchingAssign?.answers || {};
+  };
+
   // Helper to calculate Wrong MCQs list for a result
   const computeStudentWrongMCQs = (r: Result): WrongMCQExportItem[] => {
     if (!masterQuestions || masterQuestions.length === 0) return [];
-    const answers = r.answers || {};
+    const answers = getEffectiveResultAnswers(r);
+    const hasQIdKeys = hasAnyQuestionIdKey(answers, masterQuestions);
     const wrongList: WrongMCQExportItem[] = [];
 
     masterQuestions.forEach((q, idx) => {
-      const submitted = answers[idx] !== undefined ? answers[idx] : answers[q.id];
-      const isAnswered =
-        submitted !== undefined &&
-        submitted !== null &&
-        String(submitted).trim() !== '' &&
-        submitted !== -1 &&
-        submitted !== '-1';
+      const submitted = resolveStoredQuestionAnswer(answers, q, idx, hasQIdKeys);
+      const isAnswered = isValidSelectedAnswer(submitted);
 
       if (isAnswered) {
         const isMatch = checkAnswerMatch(submitted, q.correctAnswer, q.options);
         if (!isMatch) {
-          // Resolve student answer text
-          let subText = String(submitted);
-          const numIdx = Number(submitted);
-          if (!isNaN(numIdx) && Array.isArray(q.options) && q.options[numIdx] !== undefined) {
-            const opt = q.options[numIdx];
-            subText = typeof opt === 'string' ? opt : opt.text || opt.label || subText;
-          }
+          // Resolve student answer text accurately for the specific question ID
+          const subText = formatOptionDisplayText(submitted, q.options);
 
           // Resolve correct answer text
           let corText = String(q.correctAnswer);
@@ -1214,7 +1222,7 @@ export const ExamResultsReportsView: React.FC<ExamResultsReportsViewProps> = ({ 
                                   </div>
                                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.6rem', fontSize: '0.8rem' }}>
                                     <div style={{ padding: '0.4rem 0.6rem', backgroundColor: '#fee2e2', borderRadius: 'var(--radius-xs)', color: '#991b1b', border: '1px solid #fca5a5' }}>
-                                      <strong>Candidate Selected: </strong> {w.studentAnswer || '(No answer provided)'}
+                                      <strong>Candidate Selected: </strong> {w.studentAnswer || 'Not Answered'}
                                     </div>
                                     <div style={{ padding: '0.4rem 0.6rem', backgroundColor: '#dcfce7', borderRadius: 'var(--radius-xs)', color: '#14532d', border: '1px solid #86efac' }}>
                                       <strong>Official Correct Answer: </strong> {w.correctAnswer}
@@ -1326,9 +1334,10 @@ export const ExamResultsReportsView: React.FC<ExamResultsReportsViewProps> = ({ 
                         let answeredTotal = 0;
 
                         results.forEach((r) => {
-                          const answers = r.answers || {};
-                          const sub = answers[idx] !== undefined ? answers[idx] : answers[q.id];
-                          const hasAns = sub !== undefined && sub !== null && String(sub).trim() !== '' && sub !== -1 && sub !== '-1';
+                          const answers = getEffectiveResultAnswers(r);
+                          const hasQIdKeys = hasAnyQuestionIdKey(answers, masterQuestions);
+                          const sub = resolveStoredQuestionAnswer(answers, q, idx, hasQIdKeys);
+                          const hasAns = isValidSelectedAnswer(sub);
                           if (hasAns) {
                             answeredTotal++;
                             const isCorrect = checkAnswerMatch(sub, q.correctAnswer, q.options);
