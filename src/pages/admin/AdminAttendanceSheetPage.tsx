@@ -11,9 +11,10 @@ import {
 } from '../../components/ui';
 import { useAuth } from '../../hooks/useAuth';
 import { examService } from '../../services/examService';
+import { assignmentService } from '../../services/assignmentService';
 import { studentService } from '../../services/studentService';
 import { MOCK_BATCHES, MOCK_SEMESTERS } from '../../mock/mockData';
-import { formatPakistanDateTime } from '../../utils/dateTime';
+import { formatPakistanDateTime, getEffectiveExamStatus } from '../../utils/dateTime';
 import { getDefaultDashboardRoute } from '../../utils/permissions';
 import {
   canAccessAdminAttendanceSheet,
@@ -43,6 +44,7 @@ export const AdminAttendanceSheetPage: React.FC = () => {
   const [selectedBatch, setSelectedBatch] = useState<string>('');
   const [selectedSemester, setSelectedSemester] = useState<string>('');
   const [selectedExamId, setSelectedExamId] = useState<string>('');
+  const [cohortAssignedExamIds, setCohortAssignedExamIds] = useState<Set<string> | undefined>(undefined);
 
   // Generated printable attendance sheet state
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
@@ -59,7 +61,8 @@ export const AdminAttendanceSheetPage: React.FC = () => {
       try {
         setExamsLoading(true);
         setErrorMessage(null);
-        const allExams = await examService.getAllExams();
+        // Fetch fresh exams so recently created/assigned quizzes are never hidden by stale cache
+        const allExams = await examService.getAllExams(true);
         if (isMounted) {
           setExams(allExams);
         }
@@ -102,10 +105,40 @@ export const AdminAttendanceSheetPage: React.FC = () => {
     return list;
   }, [exams]);
 
-  // Step 3: Exams matching selected Batch & Semester only
+  // Resolve assigned exam IDs for selected cohort (catches exams assigned via assignments collection)
+  useEffect(() => {
+    if (!isAuthorizedAdmin || !selectedBatch || !selectedSemester) {
+      setCohortAssignedExamIds(undefined);
+      return;
+    }
+
+    let isMounted = true;
+    assignmentService
+      .getAssignedExamIdsForCohort(selectedBatch, selectedSemester)
+      .then((ids) => {
+        if (isMounted) {
+          setCohortAssignedExamIds(ids);
+        }
+      })
+      .catch(() => {
+        if (isMounted) setCohortAssignedExamIds(undefined);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [isAuthorizedAdmin, selectedBatch, selectedSemester]);
+
+  // Step 3: All non-archived exams matching selected Batch & Semester (completed, active, scheduled, draft)
   const matchingExams = useMemo(
-    () => filterExamsForAttendanceCohort(exams, selectedBatch, selectedSemester),
-    [exams, selectedBatch, selectedSemester]
+    () =>
+      filterExamsForAttendanceCohort(
+        exams,
+        selectedBatch,
+        selectedSemester,
+        cohortAssignedExamIds
+      ),
+    [exams, selectedBatch, selectedSemester, cohortAssignedExamIds]
   );
 
   // Reset downstream selections when Batch changes
@@ -404,7 +437,7 @@ export const AdminAttendanceSheetPage: React.FC = () => {
                           { value: '', label: '-- Select Examination / Quiz --' },
                           ...matchingExams.map((ex) => ({
                             value: ex.id,
-                            label: `${ex.title} (${(ex.type || 'exam').toUpperCase()} • ${ex.status})`,
+                            label: `${ex.title} (${(ex.type || 'exam').toUpperCase()} • ${getEffectiveExamStatus(ex)})`,
                           })),
                         ]
                   }

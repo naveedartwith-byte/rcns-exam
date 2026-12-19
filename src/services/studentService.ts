@@ -315,7 +315,11 @@ export const studentService = {
    * using targeted single-field Firestore queries and 3-minute cohort caching
    * to avoid full-collection scans.
    */
-  async getStudentsByBatchAndSemester(batch: string, semester: string): Promise<StudentProfile[]> {
+  async getStudentsByBatchAndSemester(
+    batch: string,
+    semester: string,
+    forceRefresh: boolean = false
+  ): Promise<StudentProfile[]> {
     const cleanBatch = (batch || '').trim();
     const cleanSemester = (semester || '').trim();
     if (!cleanBatch || !cleanSemester) return [];
@@ -325,7 +329,7 @@ export const studentService = {
     const cacheKey = `${normBatch}__${normSem}`;
 
     // Reuse in-memory all-students cache if fresh (0 Firestore reads)
-    if (cachedAllStudents && Date.now() - cachedAllStudents.cachedAt < 5 * 60 * 1000) {
+    if (!forceRefresh && cachedAllStudents && Date.now() - cachedAllStudents.cachedAt < 5 * 60 * 1000) {
       return sortStudentsByKmuRegistration(
         cachedAllStudents.list.filter(
           (s) =>
@@ -336,7 +340,7 @@ export const studentService = {
     }
 
     const cachedCohort = cachedCohortStudents.get(cacheKey);
-    if (cachedCohort && Date.now() - cachedCohort.cachedAt < 3 * 60 * 1000) {
+    if (!forceRefresh && cachedCohort && Date.now() - cachedCohort.cachedAt < 3 * 60 * 1000) {
       return cachedCohort.list;
     }
 

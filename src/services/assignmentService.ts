@@ -20,13 +20,17 @@ import {
 import { sortStudentsByKmuRegistration } from '../utils/kmuRegistration';
 import { canTeacherAuthorizeResume, TAB_SWITCH_LOCK_REASON } from '../utils/examLockUtils';
 import { isAssignmentAlreadySubmitted } from '../utils/examAnswerNormalization';
+import { normalizeCohortToken } from '../utils/resultReconciliation';
+import { clearAllExamsCache } from './examService';
 
 // In-memory cache for exam documents to prevent N+1 getDoc queries per student
 const examDocMemoryCache = new Map<string, { data: Exam; cachedAt: number }>();
+const cohortAssignedExamIdsCache = new Map<string, { ids: Set<string>; cachedAt: number }>();
 
 export function clearAssignmentExamCache(examId?: string) {
   if (examId) examDocMemoryCache.delete(examId);
   else examDocMemoryCache.clear();
+  cohortAssignedExamIdsCache.clear();
 }
 
 export const assignmentService = {
@@ -59,6 +63,50 @@ export const assignmentService = {
     } catch (err) {
       console.error('Error fetching assignments by exam ID:', err);
       return [];
+    }
+  },
+
+  /**
+   * Returns all exam IDs that have at least one assignment record matching (batch, semester),
+   * cached 3 minutes per normalized cohort so Admin Attendance Sheet shows every assigned quiz
+   * regardless of completion status or exam-level batch edits.
+   */
+  async getAssignedExamIdsForCohort(batch: string, semester: string): Promise<Set<string>> {
+    const cleanBatch = (batch || '').trim();
+    const cleanSemester = (semester || '').trim();
+    if (!cleanBatch || !cleanSemester) return new Set();
+
+    const targetBatch = normalizeCohortToken(cleanBatch);
+    const targetSemester = normalizeCohortToken(cleanSemester);
+    const cacheKey = `${targetBatch}__${targetSemester}`;
+
+    const cached = cohortAssignedExamIdsCache.get(cacheKey);
+    if (cached && Date.now() - cached.cachedAt < 3 * 60 * 1000) {
+      return cached.ids;
+    }
+
+    try {
+      const assignmentsCol = collection(db, 'assignments');
+      let snap = await getDocs(query(assignmentsCol, where('batch', '==', cleanBatch)));
+      if (snap.empty) {
+        snap = await getDocs(query(assignmentsCol, where('semester', '==', cleanSemester)));
+      }
+      const ids = new Set<string>();
+      snap.docs.forEach((d) => {
+        const a = d.data();
+        if (
+          a?.examId &&
+          normalizeCohortToken(a.batch) === targetBatch &&
+          normalizeCohortToken(a.semester) === targetSemester
+        ) {
+          ids.add(String(a.examId));
+        }
+      });
+      cohortAssignedExamIdsCache.set(cacheKey, { ids, cachedAt: Date.now() });
+      return ids;
+    } catch (err) {
+      console.warn('[getAssignedExamIdsForCohort] Notice:', err);
+      return new Set();
     }
   },
 
@@ -108,6 +156,8 @@ export const assignmentService = {
     if (assignmentData.fatherName) docPayload.fatherName = assignmentData.fatherName;
 
     await setDoc(assignmentRef, docPayload, { merge: true });
+    clearAllExamsCache();
+    clearAssignmentExamCache(assignmentData.examId);
 
     return assignmentId;
   },
@@ -273,6 +323,9 @@ export const assignmentService = {
         throw batchErr;
       }
     }
+
+    clearAllExamsCache();
+    clearAssignmentExamCache(params.examId);
 
     return {
       assignedCount: matchingStudents.length,

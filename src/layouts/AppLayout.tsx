@@ -434,8 +434,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
           </div>
         </header>
 
-        {/* Student Portal Slim Animated Topper Announcement Strip */}
-        {role === 'student' && <TopperAnnouncementStrip />}
+        {/* Student, Teacher & Admin Portal Position-Holder Announcement Strips */}
+        {(role === 'student' || role === 'teacher' || role === 'admin') && <TopperAnnouncementStrip />}
 
         {/* Page Content Outlet */}
         <main style={{ flex: 1, padding: '1.75rem 2rem', maxWidth: '1440px', width: '100%', margin: '0 auto', boxSizing: 'border-box' }}>

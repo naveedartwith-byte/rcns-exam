@@ -237,12 +237,13 @@ export const ExamResultsReportsView: React.FC<ExamResultsReportsViewProps> = ({ 
           } else {
             setSelectedStudentResult(null);
           }
-          if (userRole === 'admin' && selectedExam) {
+          if ((userRole === 'admin' || userRole === 'teacher') && selectedExam) {
             topperService
               .syncSingleExamCategoryFromAdminReport({
                 exams,
                 selectedExam,
                 examResults: reconciledResults,
+                userRole,
               })
               .catch(() => {});
           }

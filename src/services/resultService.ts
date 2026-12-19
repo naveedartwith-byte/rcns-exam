@@ -40,6 +40,7 @@ import {
   reconcileExamResultsWithAssignments,
 } from '../utils/resultReconciliation';
 import { isAssignmentAlreadySubmitted } from '../utils/examAnswerNormalization';
+import { topperService } from './topperService';
 
 export { checkAnswerMatch, reconcileExamResultsWithAssignments };
 
@@ -843,8 +844,9 @@ export const resultService = {
     examId: string;
     studentId: string;
     evaluatorUid?: string;
+    skipTopperSync?: boolean;
   }): Promise<Result> {
-    const { examId, studentId, evaluatorUid } = params;
+    const { examId, studentId, evaluatorUid, skipTopperSync } = params;
 
     // 1. Fetch Master Questions using authoritative fallback helper
     const examDoc = await getDoc(doc(db, 'exams', examId));
@@ -990,6 +992,16 @@ export const resultService = {
       } catch (uErr) {
         console.warn('Assignment status update notice:', uErr);
       }
+
+      if (!skipTopperSync && resultRecord.batch && resultRecord.semester) {
+        topperService
+          .syncSingleCohortTopper({
+            batch: resultRecord.batch,
+            semester: resultRecord.semester,
+            forceRefreshDoc: true,
+          })
+          .catch(() => {});
+      }
     }
 
     return resultRecord;
@@ -1009,10 +1021,33 @@ export const resultService = {
       const studentId = docData.studentId;
       if (studentId) {
         try {
-          const res = await this.gradeSubmission({ examId, studentId, evaluatorUid });
+          const res = await this.gradeSubmission({
+            examId,
+            studentId,
+            evaluatorUid,
+            skipTopperSync: true,
+          });
           results.push(res);
         } catch (err) {
           console.error(`Error grading submission for student ${studentId}:`, err);
+        }
+      }
+    }
+
+    // Sync position holders once per affected cohort after bulk grading completes
+    const syncedCohorts = new Set<string>();
+    for (const res of results) {
+      if (res.status === 'graded' && res.batch && res.semester) {
+        const key = `${res.batch.trim().toLowerCase()}__${res.semester.trim().toLowerCase()}`;
+        if (!syncedCohorts.has(key)) {
+          syncedCohorts.add(key);
+          topperService
+            .syncSingleCohortTopper({
+              batch: res.batch,
+              semester: res.semester,
+              forceRefreshDoc: true,
+            })
+            .catch(() => {});
         }
       }
     }

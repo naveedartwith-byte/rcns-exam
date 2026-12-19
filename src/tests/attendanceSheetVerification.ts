@@ -66,17 +66,25 @@ it('2. Exam selector shows ONLY exams assigned to selected Batch and Semester (e
   };
 
   const exams: Exam[] = [
-    { ...base, id: 'ex-match-1', title: 'Anatomy Midterm', batch: 'Batch 15th', semester: 'Semester 6', status: 'active' },
-    { ...base, id: 'ex-match-2', title: 'Pharmacology Quiz', batch: '15th Batch', semester: '6th', status: 'scheduled' },
+    { ...base, id: 'ex-match-1', title: 'Anatomy Midterm', batch: 'Batch 14th', semester: 'Semester 6', status: 'active' },
+    { ...base, id: 'ex-match-2', title: 'Pharmacology Quiz', batch: '14th Batch', semester: '6th', status: 'scheduled' },
+    { ...base, id: 'ex-match-3', title: 'Community Nursing Quiz', batch: 'Batch 14th', semester: 'Semester 6', status: 'completed' },
+    { ...base, id: 'ex-match-4', title: 'Draft Assigned Quiz', batch: 'Batch 14th', semester: 'Semester 6', status: 'draft' },
+    { ...base, id: 'ex-assign-only', title: 'Reassigned Quiz', batch: 'Batch 15th', semester: 'Semester 4', status: 'scheduled' },
     { ...base, id: 'ex-wrong-batch', title: 'Other Batch Paper', batch: 'Batch 16th', semester: 'Semester 6', status: 'active' },
-    { ...base, id: 'ex-wrong-sem', title: 'Other Sem Paper', batch: 'Batch 15th', semester: 'Semester 2', status: 'active' },
-    { ...base, id: 'ex-archived', title: 'Archived Paper', batch: 'Batch 15th', semester: 'Semester 6', status: 'archived' },
+    { ...base, id: 'ex-wrong-sem', title: 'Other Sem Paper', batch: 'Batch 14th', semester: 'Semester 2', status: 'active' },
+    { ...base, id: 'ex-archived', title: 'Archived Paper', batch: 'Batch 14th', semester: 'Semester 6', status: 'archived' },
   ];
 
-  const filtered = filterExamsForAttendanceCohort(exams, 'Batch 15th', 'Semester 6');
+  const filtered = filterExamsForAttendanceCohort(
+    exams,
+    'Batch 14th',
+    'Semester 6',
+    new Set(['ex-assign-only', 'ex-archived'])
+  );
   assert.deepStrictEqual(
     filtered.map((e) => e.id).sort(),
-    ['ex-match-1', 'ex-match-2']
+    ['ex-assign-only', 'ex-match-1', 'ex-match-2', 'ex-match-3', 'ex-match-4']
   );
 });
 

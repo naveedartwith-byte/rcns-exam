@@ -76,7 +76,11 @@ service cloud.firestore {
         ))
       )) || isAdmin();
         
-      allow update: if (isOwner(userId) && request.resource.data.role == resource.data.role) || isAdmin();
+      allow update: if (
+        isOwner(userId) &&
+        request.resource.data.role == resource.data.role &&
+        (!('kmuRegistrationNo' in resource.data) || request.resource.data.kmuRegistrationNo == resource.data.kmuRegistrationNo)
+      ) || isAdmin();
       allow delete: if isAdmin();
     }
 
@@ -86,8 +90,25 @@ service cloud.firestore {
     match /students/{studentId} {
       allow read: if isOwner(studentId) || isTeacher() || isAdmin();
       allow create: if (isOwner(studentId) && request.resource.data.role == 'student') || isAdmin();
-      allow update: if (isOwner(studentId) && request.resource.data.role == resource.data.role) || isAdmin();
+      // Students may update contact/personal details ONLY; semester, batch, program, KMU Reg #, and role are Admin-only.
+      // Teachers have zero update permission on student profiles.
+      allow update: if (
+        isOwner(studentId) &&
+        request.resource.data.role == resource.data.role &&
+        (!('semester' in resource.data) || request.resource.data.semester == resource.data.semester) &&
+        (!('batch' in resource.data) || request.resource.data.batch == resource.data.batch) &&
+        (!('program' in resource.data) || request.resource.data.program == resource.data.program) &&
+        (!('kmuRegistrationNo' in resource.data) || request.resource.data.kmuRegistrationNo == resource.data.kmuRegistrationNo)
+      ) || isAdmin();
       allow delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // PROMOTION HISTORY COLLECTION (Admin-Only Immutable Audit Trail)
+    // =========================================================================
+    match /promotionHistory/{recordId} {
+      allow read, create: if isAdmin();
+      allow update, delete: if false;
     }
 
     // =========================================================================
@@ -106,7 +127,7 @@ service cloud.firestore {
     // =========================================================================
     match /settings/{settingId} {
       allow read: if isAuthenticated();
-      allow write: if isAdmin();
+      allow write: if isAdmin() || (settingId == 'cohortToppers' && isTeacher());
     }
 
     // =========================================================================

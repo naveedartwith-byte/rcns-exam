@@ -431,7 +431,15 @@ function runVerification() {
     false,
     'KMU Registration Number must NOT be displayed in slim topper strip'
   );
-  assert.ok(stripSrc.includes("role !== 'student'"), 'Strip must guard for student role only');
+  assert.ok(
+    stripSrc.includes("role !== 'student' && !isStaff") &&
+      stripSrc.includes("role === 'teacher' || role === 'admin'"),
+    'Strip must support student, teacher, and admin roles cleanly'
+  );
+  assert.ok(
+    stripSrc.includes('rcns-topper-cohort-pill'),
+    'Staff portals must include compact cohort switcher pills'
+  );
   assert.ok(
     stripSrc.includes('QUIZ TOPPER') &&
       stripSrc.includes('MIDTERM TOPPER') &&
@@ -450,8 +458,10 @@ function runVerification() {
 
   const layoutSrc = fs.readFileSync(path.join(rootDir, 'src/layouts/AppLayout.tsx'), 'utf8');
   assert.ok(
-    layoutSrc.includes("{role === 'student' && <TopperAnnouncementStrip />}"),
-    'TopperAnnouncementStrip must be mounted exclusively for student role in AppLayout'
+    layoutSrc.includes(
+      "{(role === 'student' || role === 'teacher' || role === 'admin') && <TopperAnnouncementStrip />}"
+    ),
+    'TopperAnnouncementStrip must be mounted for student, teacher, and admin portals in AppLayout'
   );
 
   const cssSrc = fs.readFileSync(path.join(rootDir, 'src/index.css'), 'utf8');
@@ -470,11 +480,36 @@ function runVerification() {
   );
 
   const serviceSrc = fs.readFileSync(path.join(rootDir, 'src/services/topperService.ts'), 'utf8');
-  assert.ok(serviceSrc.includes("doc(db, 'settings', TOPPERS_SETTING_DOC_ID)"));
+  assert.ok(
+    serviceSrc.includes("doc(db, 'settings', TOPPERS_SETTING_DOC_ID)") &&
+      serviceSrc.includes('syncSingleCohortTopper') &&
+      serviceSrc.includes('getAllCohortToppers')
+  );
   assert.equal(
     serviceSrc.includes('setInterval') || serviceSrc.includes('onSnapshot'),
     false,
     'No polling or real-time listeners allowed'
+  );
+
+  const rulesSrc = fs.readFileSync(path.join(rootDir, 'firestore.rules'), 'utf8');
+  assert.ok(
+    rulesSrc.includes("settingId == 'cohortToppers' && isTeacher()"),
+    'Firestore rules must grant Teacher write access strictly for settings/cohortToppers'
+  );
+
+  const resultSvcSrc = fs.readFileSync(path.join(rootDir, 'src/services/resultService.ts'), 'utf8');
+  assert.ok(
+    resultSvcSrc.includes('topperService') && resultSvcSrc.includes('syncSingleCohortTopper'),
+    'Result finalization must trigger automatic cohort topper sync'
+  );
+
+  const writtenSvcSrc = fs.readFileSync(
+    path.join(rootDir, 'src/services/writtenGradingService.ts'),
+    'utf8'
+  );
+  assert.ok(
+    writtenSvcSrc.includes('topperService') && writtenSvcSrc.includes('syncSingleCohortTopper'),
+    'Written grading finalization must trigger automatic cohort topper sync'
   );
 
   const adminDashSrc = fs.readFileSync(
@@ -483,12 +518,18 @@ function runVerification() {
   );
   assert.ok(adminDashSrc.includes('topperService.syncCohortToppersFromAdmin'));
 
+  const teacherDashSrc = fs.readFileSync(
+    path.join(rootDir, 'src/pages/teacher/TeacherDashboardPage.tsx'),
+    'utf8'
+  );
+  assert.ok(teacherDashSrc.includes('topperService.syncSingleCohortTopper'));
+
   const reportsSrc = fs.readFileSync(
     path.join(rootDir, 'src/components/reports/ExamResultsReportsView.tsx'),
     'utf8'
   );
   assert.ok(
-    reportsSrc.includes("userRole === 'admin'") &&
+    reportsSrc.includes("userRole === 'admin' || userRole === 'teacher'") &&
       reportsSrc.includes('syncSingleExamCategoryFromAdminReport')
   );
 

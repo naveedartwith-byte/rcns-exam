@@ -20,7 +20,9 @@ import { examService } from '../../services/examService';
 import { studentService } from '../../services/studentService';
 import { resultService } from '../../services/resultService';
 import { calculateCategoryPerformance } from '../../utils/academicAnalytics';
-import { computeConductedExamStatistics } from '../../utils/examAnalytics';
+import { classifyExamCategory, computeConductedExamStatistics, isExamConducted } from '../../utils/examAnalytics';
+import { topperService } from '../../services/topperService';
+import { buildCohortTopperKey } from '../../utils/topperCalculation';
 import type { Exam } from '../../types/exam';
 import type { Result } from '../../types/result';
 
@@ -54,6 +56,40 @@ export const TeacherDashboardPage: React.FC = () => {
             setTeacherExams(exams);
             setTotalStudents(studentCount);
             setResults(teacherResults);
+
+            // Sync any cohort whose conducted quizzes/midterms with finalized results are missing or behind in cohortToppers
+            const resExamIds = new Set(teacherResults.map((r) => r.examId).filter(Boolean));
+            const verifiedExamIds = new Set(
+              teacherResults
+                .filter((r) => ['graded', 'published', 'reviewed'].includes(String(r.status || '').toLowerCase()))
+                .map((r) => r.examId)
+            );
+            topperService
+              .getAllCohortToppers()
+              .then((existingRecords) => {
+                const byKey = new Map(existingRecords.map((rec) => [rec.cohortKey, rec]));
+                const cohortsToSync = new Map<string, { batch: string; semester: string }>();
+
+                for (const ex of exams) {
+                  if (!ex.batch || !ex.semester) continue;
+                  if (!isExamConducted(ex, Date.now(), resExamIds) || !verifiedExamIds.has(ex.id)) continue;
+                  const cat = classifyExamCategory(ex);
+                  if (cat !== 'quiz' && cat !== 'midterm') continue;
+
+                  const key = buildCohortTopperKey(ex.batch, ex.semester);
+                  if (!key) continue;
+                  const existingRec = byKey.get(key);
+                  const existingCat = cat === 'quiz' ? existingRec?.quizTopper : existingRec?.midtermTopper;
+                  if (!existingRec || !existingCat) {
+                    cohortsToSync.set(key, { batch: ex.batch, semester: ex.semester });
+                  }
+                }
+
+                cohortsToSync.forEach(({ batch, semester }) => {
+                  topperService.syncSingleCohortTopper({ batch, semester }).catch(() => {});
+                });
+              })
+              .catch(() => {});
           }
         }
       } catch (err) {

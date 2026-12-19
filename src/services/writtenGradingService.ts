@@ -15,6 +15,8 @@ import {
   type CombinedScoringParams,
   type CombinedScoringOutcome,
 } from '../utils/writtenGrading';
+import { clearAllResultsCache } from './resultService';
+import { topperService } from './topperService';
 
 export type { CombinedScoringParams, CombinedScoringOutcome };
 export { generateMarksDropdownOptions, validateAwardedMarks, calculateCombinedMarks };
@@ -154,6 +156,7 @@ export const writtenGradingService = {
       ...finalResultRecord,
       evaluatedAt: serverTimestamp(),
     });
+    clearAllResultsCache();
 
     // Update candidate's assignment status to graded
     try {
@@ -163,6 +166,17 @@ export const writtenGradingService = {
       });
     } catch (uErr) {
       console.warn('Assignment status update to graded note:', uErr);
+    }
+
+    // Automatically refresh position holders for this cohort when written grading finalizes
+    if (finalResultRecord.batch && finalResultRecord.semester) {
+      topperService
+        .syncSingleCohortTopper({
+          batch: finalResultRecord.batch,
+          semester: finalResultRecord.semester,
+          forceRefreshDoc: true,
+        })
+        .catch(() => {});
     }
 
     return finalResultRecord;

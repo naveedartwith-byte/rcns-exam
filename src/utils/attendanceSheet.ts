@@ -23,12 +23,15 @@ export function canAccessAdminAttendanceSheet(role: UserRole | null | undefined)
 
 /**
  * Filters examinations so ONLY those associated with the selected Batch and Semester appear.
- * Excludes archived exams; sorts newest first for clear admin selection.
+ * Excludes archived exams; includes all completion statuses (completed, active, scheduled, draft)
+ * regardless of whether attempts or results exist, and matches either exam cohort metadata
+ * or actual cohort assignments.
  */
 export function filterExamsForAttendanceCohort(
   exams: Exam[],
   batch: string,
-  semester: string
+  semester: string,
+  assignedExamIdsForCohort?: Set<string>
 ): Exam[] {
   if (!Array.isArray(exams) || !batch.trim() || !semester.trim()) {
     return [];
@@ -39,11 +42,17 @@ export function filterExamsForAttendanceCohort(
 
   return exams
     .filter((exam) => {
-      if (!exam || exam.status === 'archived') return false;
+      if (!exam || exam.status === 'archived' || (exam as any).deleted === true) return false;
       const examBatch = normalizeCohortToken(exam.batch);
       const examSemester = normalizeCohortToken(exam.semester);
-      if (!examBatch || !examSemester) return false;
-      return examBatch === targetBatch && examSemester === targetSemester;
+      const matchesExamCohort =
+        Boolean(examBatch && examSemester) &&
+        examBatch === targetBatch &&
+        examSemester === targetSemester;
+      const matchesAssignmentRecord = Boolean(
+        exam.id && assignedExamIdsForCohort && assignedExamIdsForCohort.has(exam.id)
+      );
+      return matchesExamCohort || matchesAssignmentRecord;
     })
     .sort((a, b) => {
       const timeA = parseDateToMillis(a.startAt || a.createdAt || a.updatedAt) || 0;
