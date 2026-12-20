@@ -33,6 +33,8 @@ import { formatPakistanDateTime } from '../../utils/dateTime';
 import { sortStudentsByKmuRegistration } from '../../utils/kmuRegistration';
 import { topperService } from '../../services/topperService';
 import { exportExamResultsToExcel, type WrongMCQExportItem } from '../../utils/excelExport';
+import { canAccessAdminConsolidatedResults } from '../../utils/consolidatedResults';
+import { AdminConsolidatedResultsView } from './AdminConsolidatedResultsView';
 import { checkAnswerMatch } from '../../utils/secureGrading';
 import {
   formatOptionDisplayText,
@@ -66,7 +68,7 @@ export function clearReportsDataCache(examId?: string) {
 }
 
 export const ExamResultsReportsView: React.FC<ExamResultsReportsViewProps> = ({ userRole }) => {
-  const { currentUser } = useAuth();
+  const { currentUser, role } = useAuth();
 
   // Data states
   const [exams, setExams] = useState<Exam[]>([]);
@@ -85,7 +87,7 @@ export const ExamResultsReportsView: React.FC<ExamResultsReportsViewProps> = ({ 
   const [searchQuery, setSearchQuery] = useState('');
 
   // View modes
-  const [reportTab, setReportTab] = useState<'class_sheet' | 'individual' | 'wrong_mcqs' | 'audit_log'>('class_sheet');
+  const [reportTab, setReportTab] = useState<'class_sheet' | 'individual' | 'wrong_mcqs' | 'consolidated'>('class_sheet');
   const [selectedStudentResult, setSelectedStudentResult] = useState<Result | null>(null);
   const [includeWrongMCQsInIndividual, setIncludeWrongMCQsInIndividual] = useState(true);
   const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
@@ -461,8 +463,9 @@ export const ExamResultsReportsView: React.FC<ExamResultsReportsViewProps> = ({ 
           </p>
         </div>
 
-        {/* Global Action Buttons */}
-        <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center' }}>
+        {/* Global Action Buttons (Single-Exam Views) */}
+        {reportTab !== 'consolidated' && (
+        <div className="no-print" style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center' }}>
           <div className="no-print" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', backgroundColor: '#f1f5f9', padding: '0.25rem 0.5rem', borderRadius: 'var(--radius-sm)', border: '1px solid #cbd5e1' }}>
             <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#334155' }}>Paper:</span>
             <button
@@ -533,6 +536,7 @@ export const ExamResultsReportsView: React.FC<ExamResultsReportsViewProps> = ({ 
             Export to Excel (.xlsx)
           </Button>
         </div>
+        )}
       </div>
 
       {noticeMessage && (
@@ -548,6 +552,7 @@ export const ExamResultsReportsView: React.FC<ExamResultsReportsViewProps> = ({ 
       )}
 
       {/* Selection & Filter Bar - Screen Only */}
+      {reportTab !== 'consolidated' && (
       <Card className="no-print">
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1rem', alignItems: 'flex-end' }}>
@@ -629,9 +634,10 @@ export const ExamResultsReportsView: React.FC<ExamResultsReportsViewProps> = ({ 
           </div>
         </div>
       </Card>
+      )}
 
       {/* KPI Stats Grid - Screen Only */}
-      {selectedExam && (
+      {reportTab !== 'consolidated' && selectedExam && (
         <div className="no-print" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '1rem' }}>
           <div style={{ padding: '1rem 1.25rem', backgroundColor: '#ffffff', borderRadius: 'var(--radius-md)', border: '1px solid var(--color-slate-200)', borderLeft: '4px solid #0f2744' }}>
             <span style={{ fontSize: '0.75rem', color: 'var(--color-slate-500)', textTransform: 'uppercase', fontWeight: 600 }}>Total Enrolled</span>
@@ -727,10 +733,31 @@ export const ExamResultsReportsView: React.FC<ExamResultsReportsViewProps> = ({ 
         >
           🔍 Wrong MCQs Detail Breakdown
         </button>
+
+        {userRole === 'admin' && canAccessAdminConsolidatedResults(role) && (
+          <button
+            type="button"
+            onClick={() => setReportTab('consolidated')}
+            style={{
+              padding: '0.5rem 1rem',
+              borderRadius: 'var(--radius-sm)',
+              border: 'none',
+              fontWeight: 700,
+              fontSize: '0.85rem',
+              cursor: 'pointer',
+              backgroundColor: reportTab === 'consolidated' ? '#0f2744' : 'transparent',
+              color: reportTab === 'consolidated' ? '#ffffff' : 'var(--color-slate-600)',
+            }}
+          >
+            📊 Consolidated Results (Excel / PDF)
+          </button>
+        )}
       </div>
 
-      {/* Main Content Area */}
-      {resultsLoading ? (
+      {/* Admin-Only Consolidated Batch/Semester Results View */}
+      {reportTab === 'consolidated' && userRole === 'admin' && canAccessAdminConsolidatedResults(role) ? (
+        <AdminConsolidatedResultsView exams={exams} studentsMap={studentsMap} />
+      ) : resultsLoading ? (
         <div style={{ padding: '3rem 0', display: 'flex', justifyContent: 'center' }}>
           <LoadingSpinner text="Retrieving verified exam results and transcripts..." />
         </div>
@@ -924,17 +951,17 @@ export const ExamResultsReportsView: React.FC<ExamResultsReportsViewProps> = ({ 
                 <div>
                   <div style={{ height: '40px', borderBottom: '1px dashed var(--color-slate-400)', width: '80%', margin: '0 auto' }} />
                   <div style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--color-slate-800)', marginTop: '0.4rem' }}>
-                    Department Head / Invigilator
+                    IT Incharge
                   </div>
-                  <div style={{ fontSize: '0.75rem', color: 'var(--color-slate-500)' }}>Faculty of Nursing &amp; Allied Health</div>
+                  <div style={{ fontSize: '0.75rem', color: 'var(--color-slate-500)' }}>Royal College of Nursing Swat</div>
                 </div>
 
                 <div>
                   <div style={{ height: '40px', borderBottom: '1px dashed var(--color-slate-400)', width: '80%', margin: '0 auto' }} />
                   <div style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--color-slate-800)', marginTop: '0.4rem' }}>
-                    Controller of Examinations
+                    Principal
                   </div>
-                  <div style={{ fontSize: '0.75rem', color: 'var(--color-slate-500)' }}>Khyber Medical University Standard</div>
+                  <div style={{ fontSize: '0.75rem', color: 'var(--color-slate-500)' }}>Royal College of Nursing Swat</div>
                 </div>
               </div>
             </div>
@@ -1273,9 +1300,9 @@ export const ExamResultsReportsView: React.FC<ExamResultsReportsViewProps> = ({ 
                   <div>
                     <div style={{ height: '40px', borderBottom: '1px dashed var(--color-slate-400)', width: '80%', margin: '0 auto' }} />
                     <div style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--color-slate-800)', marginTop: '0.4rem' }}>
-                      Controller of Examinations
+                      Principal
                     </div>
-                    <div style={{ fontSize: '0.72rem', color: 'var(--color-slate-500)' }}>KMU Affiliation Secretariat</div>
+                    <div style={{ fontSize: '0.72rem', color: 'var(--color-slate-500)' }}>Royal College of Nursing Swat</div>
                   </div>
                 </div>
 
