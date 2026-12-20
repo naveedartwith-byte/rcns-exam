@@ -18,13 +18,24 @@ export interface ConsolidatedPaperColumn {
   subject: string;
   maxMarks: number;
   startAtMs: number;
+  submittedStudentsCount?: number;
 }
 
 export interface ConsolidatedPaperCell {
   examId: string;
-  status: 'finalized' | 'not_attempted';
+  status: 'finalized' | 'not_attempted' | 'absent';
   marks: number | null;
   maxMarks: number;
+}
+
+export interface VerifiedAttendanceRecord {
+  examId: string;
+  studentId: string;
+  status?: string;
+  attendanceStatus?: string;
+  isAbsent?: boolean;
+  absent?: boolean;
+  verified?: boolean;
 }
 
 export interface ConsolidatedStudentRow {
@@ -69,10 +80,76 @@ export function canAccessAdminConsolidatedResults(role: UserRole | null | undefi
 }
 
 /**
- * Selects all non-draft, non-archived, non-cancelled/deleted exams belonging strictly
- * to the selected (examType, batch, semester) cohort, ordered chronologically.
+ * Checks whether an existing attendance/result record explicitly marks a student as verified Absent.
+ * Never infers absence merely from a missing submission.
  */
-export function selectConsolidatedExams(params: {
+export function isExplicitAbsentRecord(record: any): boolean {
+  if (!record || typeof record !== 'object') return false;
+  if (record.verified === false) return false;
+
+  const attendanceStatus = String(record.attendanceStatus || '').trim().toLowerCase();
+  const status = String(record.status || '').trim().toLowerCase();
+  return (
+    attendanceStatus === 'absent' ||
+    status === 'absent' ||
+    record.isAbsent === true ||
+    record.absent === true
+  );
+}
+
+/**
+ * Counts distinct students with genuine, valid, finalized submitted records per examId
+ * for the selected (batch, semester), excluding duplicate submissions, pending grading,
+ * cancelled/invalid records, and absent records.
+ */
+export function countGenuineSubmittedStudentsByExam(params: {
+  results: Result[];
+  batch?: string;
+  semester?: string;
+}): Map<string, number> {
+  const { results, batch, semester } = params;
+  const targetBatch = normalizeCohortToken(batch);
+  const targetSemester = normalizeCohortToken(semester);
+
+  const uniqueKeysByExam = new Map<string, Set<string>>();
+
+  for (const res of results || []) {
+    if (!isVerifiedFinalResult(res)) continue;
+    if (isExplicitAbsentRecord(res)) continue;
+
+    if (targetBatch) {
+      const rBatch = normalizeCohortToken(res.batch);
+      if (rBatch && rBatch !== targetBatch) continue;
+    }
+    if (targetSemester) {
+      const rSem = normalizeCohortToken(res.semester);
+      if (rSem && rSem !== targetSemester) continue;
+    }
+
+    const examId = res.examId.trim();
+    const studentId = res.studentId.trim();
+    if (!examId || !studentId) continue;
+
+    let studentSet = uniqueKeysByExam.get(examId);
+    if (!studentSet) {
+      studentSet = new Set<string>();
+      uniqueKeysByExam.set(examId, studentSet);
+    }
+    studentSet.add(studentId);
+  }
+
+  const counts = new Map<string, number>();
+  uniqueKeysByExam.forEach((studentSet, examId) => {
+    counts.set(examId, studentSet.size);
+  });
+  return counts;
+}
+
+/**
+ * Selects all non-draft, non-archived, non-cancelled/deleted cohort exams
+ * strictly for fetching candidate results in Firestore.
+ */
+export function selectCandidateCohortExams(params: {
   exams: Exam[];
   examType: ConsolidatedExamCategory;
   batch: string;
@@ -129,6 +206,36 @@ export function selectConsolidatedExams(params: {
   return matching;
 }
 
+/**
+ * Selects ONLY qualifying non-draft, non-archived, non-cancelled/deleted exams belonging
+ * strictly to (examType, batch, semester) that have at least one genuine, valid submitted
+ * examination record (deduplicated per student, excluding started-only or unattempted papers).
+ */
+export function selectConsolidatedExams(params: {
+  exams: Exam[];
+  examType: ConsolidatedExamCategory;
+  batch: string;
+  semester: string;
+  results?: Result[];
+}): ConsolidatedPaperColumn[] {
+  const { exams, examType, batch, semester, results = [] } = params;
+  const candidates = selectCandidateCohortExams({ exams, examType, batch, semester, results });
+  if (candidates.length === 0) return [];
+
+  const attemptCountsByExam = countGenuineSubmittedStudentsByExam({
+    results,
+    batch,
+    semester,
+  });
+
+  return candidates
+    .filter((paper) => (attemptCountsByExam.get(paper.examId) || 0) >= 1)
+    .map((paper) => ({
+      ...paper,
+      submittedStudentsCount: attemptCountsByExam.get(paper.examId) || 0,
+    }));
+}
+
 function inferAcademicSession(papers: ConsolidatedPaperColumn[]): string {
   const years = new Set<number>();
   for (const p of papers) {
@@ -146,11 +253,12 @@ function inferAcademicSession(papers: ConsolidatedPaperColumn[]): string {
 
 /**
  * Builds the consolidated batch/semester report across dynamic paper columns.
+ * - Qualifies ONLY papers that have at least one genuine, valid submitted result record.
  * - Counts ONLY verified finalized results (`graded` | `published` | `reviewed`).
- * - Excludes pending written grading & invalid results.
+ * - Excludes pending written grading, absent records & invalid results from obtained marks.
  * - Deduplicates by (studentId, examId).
- * - Preserves genuine 0 marks distinctly from missing/not-attempted papers.
- * - Includes registered cohort students plus any student who has finalized paper results.
+ * - Preserves genuine 0 marks distinctly from Not Attempted and verified Absent statuses.
+ * - Retains all eligible registered cohort students plus finalized-result candidates.
  */
 export function buildConsolidatedReport(params: {
   papers: ConsolidatedPaperColumn[];
@@ -159,6 +267,7 @@ export function buildConsolidatedReport(params: {
   examType: ConsolidatedExamCategory;
   batch: string;
   semester: string;
+  attendanceRecords?: VerifiedAttendanceRecord[];
   generatedAtIso?: string;
 }): ConsolidatedResultReport {
   const {
@@ -168,19 +277,40 @@ export function buildConsolidatedReport(params: {
     examType,
     batch,
     semester,
+    attendanceRecords = [],
     generatedAtIso = new Date().toISOString(),
   } = params;
-
-  const paperMap = new Map<string, ConsolidatedPaperColumn>();
-  papers.forEach((p) => paperMap.set(p.examId, p));
 
   const targetBatch = normalizeCohortToken(batch);
   const targetSemester = normalizeCohortToken(semester);
 
-  // 1. Deduplicate verified finalized results by (studentId, examId) strictly for selected papers
+  // Exclude any paper that has zero genuine submitted examination records
+  const attemptCountsByExam = countGenuineSubmittedStudentsByExam({
+    results,
+    batch,
+    semester,
+  });
+  const qualifyingPapers = (papers || []).filter(
+    (p) => (attemptCountsByExam.get(p.examId) || 0) >= 1
+  );
+
+  const paperMap = new Map<string, ConsolidatedPaperColumn>();
+  qualifyingPapers.forEach((p) => paperMap.set(p.examId, p));
+
+  // Track verified Absent statuses explicitly (never infer absent from missing submissions)
+  const verifiedAbsentKeys = new Set<string>();
+  for (const rec of attendanceRecords || []) {
+    if (!rec?.studentId || !rec?.examId) continue;
+    if (!paperMap.has(rec.examId.trim())) continue;
+    if (isExplicitAbsentRecord(rec)) {
+      verifiedAbsentKeys.add(`${rec.studentId.trim()}__${rec.examId.trim()}`);
+    }
+  }
+
+  // 1. Deduplicate verified finalized results by (studentId, examId) strictly for qualifying papers
   const verifiedByStudentAndExam = new Map<string, Result>();
   for (const res of results || []) {
-    if (!isVerifiedFinalResult(res)) continue;
+    if (!res?.studentId || !res?.examId) continue;
     if (!paperMap.has(res.examId)) continue;
 
     // Guard cohort metadata if stored on result doc
@@ -190,6 +320,12 @@ export function buildConsolidatedReport(params: {
     if (rSem && rSem !== targetSemester) continue;
 
     const dedupeKey = `${res.studentId.trim()}__${res.examId.trim()}`;
+    if (isExplicitAbsentRecord(res)) {
+      verifiedAbsentKeys.add(dedupeKey);
+      continue;
+    }
+
+    if (!isVerifiedFinalResult(res)) continue;
     if (!verifiedByStudentAndExam.has(dedupeKey)) {
       verifiedByStudentAndExam.set(dedupeKey, res);
     }
@@ -243,10 +379,10 @@ export function buildConsolidatedReport(params: {
   // Sort candidates numerically by KMU Registration Number
   const sortedStudents = sortStudentsByKmuRegistration(Array.from(studentDirectory.values()));
 
-  const totalMaximumMarks = papers.reduce((sum, p) => sum + (Number(p.maxMarks) || 0), 0);
+  const totalMaximumMarks = qualifyingPapers.reduce((sum, p) => sum + (Number(p.maxMarks) || 0), 0);
   const paperSums: Record<string, number> = {};
   const paperAttemptCounts: Record<string, number> = {};
-  papers.forEach((p) => {
+  qualifyingPapers.forEach((p) => {
     paperSums[p.examId] = 0;
     paperAttemptCounts[p.examId] = 0;
   });
@@ -259,8 +395,9 @@ export function buildConsolidatedReport(params: {
     let totalObtainedMarks = 0;
     let attemptedPapersCount = 0;
 
-    for (const paper of papers) {
-      const res = verifiedByStudentAndExam.get(`${stu.uid}__${paper.examId}`);
+    for (const paper of qualifyingPapers) {
+      const key = `${stu.uid}__${paper.examId}`;
+      const res = verifiedByStudentAndExam.get(key);
       if (res) {
         const marks = Number(res.marks) || 0;
         paperScores[paper.examId] = {
@@ -273,6 +410,13 @@ export function buildConsolidatedReport(params: {
         attemptedPapersCount++;
         paperSums[paper.examId] = Number((paperSums[paper.examId] + marks).toFixed(2));
         paperAttemptCounts[paper.examId]++;
+      } else if (verifiedAbsentKeys.has(key)) {
+        paperScores[paper.examId] = {
+          examId: paper.examId,
+          status: 'absent',
+          marks: null,
+          maxMarks: paper.maxMarks,
+        };
       } else {
         paperScores[paper.examId] = {
           examId: paper.examId,
@@ -316,9 +460,9 @@ export function buildConsolidatedReport(params: {
     examType,
     batch: batch.trim(),
     semester: semester.trim(),
-    academicSession: inferAcademicSession(papers),
+    academicSession: inferAcademicSession(qualifyingPapers),
     generatedAtIso,
-    papers,
+    papers: qualifyingPapers,
     rows,
     totals: {
       paperSums,

@@ -24,6 +24,7 @@ import { normalizeCohortToken } from '../../utils/resultReconciliation';
 import {
   buildConsolidatedReport,
   canAccessAdminConsolidatedResults,
+  selectCandidateCohortExams,
   selectConsolidatedExams,
   type ConsolidatedExamCategory,
 } from '../../utils/consolidatedResults';
@@ -54,11 +55,15 @@ export const AdminConsolidatedResultsView: React.FC<AdminConsolidatedResultsView
   const [printOrientation, setPrintOrientation] = useState<'landscape' | 'portrait'>('landscape');
 
   const [paperResults, setPaperResults] = useState<Result[]>([]);
+  const [loadedCohortKey, setLoadedCohortKey] = useState<string>('');
   const [cohortStudents, setCohortStudents] = useState<StudentProfile[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [exportingPdf, setExportingPdf] = useState<boolean>(false);
   const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const currentCohortKey =
+    selectedBatch && selectedSemester ? `${examType}__${selectedBatch}__${selectedSemester}` : '';
 
   // Batch & Semester dropdown options merged cleanly with any cohort labels on existing exams
   const batchOptions = useMemo(() => {
@@ -83,41 +88,29 @@ export const AdminConsolidatedResultsView: React.FC<AdminConsolidatedResultsView
     return list;
   }, [exams]);
 
-  // All available non-draft, non-archived papers for selected Exam Type, Batch, and Semester
-  const matchingPapers = useMemo(
+  // All cohort candidate exam IDs (used solely to query Firestore `results` once per cohort)
+  const candidateCohortPapers = useMemo(
     () =>
-      selectConsolidatedExams({
+      selectCandidateCohortExams({
         exams,
         examType,
         batch: selectedBatch,
         semester: selectedSemester,
-        results: paperResults,
       }),
-    [exams, examType, selectedBatch, selectedSemester, paperResults]
+    [exams, examType, selectedBatch, selectedSemester]
   );
+  const candidateExamIdsSignature = candidateCohortPapers.map((p) => p.examId).join(',');
 
-  // Reset checked papers to all available whenever Exam Type, Batch, or Semester changes
-  const matchingPaperIdsSignature = matchingPapers.map((p) => p.examId).join(',');
-  useEffect(() => {
-    setSelectedPaperIds(matchingPapers.map((p) => p.examId));
-  }, [examType, selectedBatch, selectedSemester, matchingPaperIdsSignature]);
-
-  // Checked papers chosen by Admin for Consolidated Result viewing, printing, and download
-  const selectedPaperIdSet = useMemo(() => new Set(selectedPaperIds), [selectedPaperIds]);
-  const selectedPapers = useMemo(
-    () => matchingPapers.filter((p) => selectedPaperIdSet.has(p.examId)),
-    [matchingPapers, selectedPaperIdSet]
-  );
-
-  // Load verified results ONLY for the checked papers + reuse cached students
+  // Load cohort results ONCE per (examType, selectedBatch, selectedSemester)
   useEffect(() => {
     if (!isAuthorizedAdmin || !selectedBatch || !selectedSemester) {
       setPaperResults([]);
       setCohortStudents([]);
+      setLoadedCohortKey('');
       return;
     }
 
-    const paperIdsToFetch = selectedPapers.map((p) => p.examId);
+    const candidateIds = candidateCohortPapers.map((p) => p.examId);
     let isMounted = true;
 
     const loadConsolidatedData = async () => {
@@ -139,8 +132,8 @@ export const AdminConsolidatedResultsView: React.FC<AdminConsolidatedResultsView
             : studentService.getStudentsByBatchAndSemester(selectedBatch, selectedSemester);
 
         const resultsPromise =
-          paperIdsToFetch.length > 0
-            ? resultService.getResultsByExamIds(paperIdsToFetch)
+          candidateIds.length > 0
+            ? resultService.getResultsByExamIds(candidateIds)
             : Promise.resolve([] as Result[]);
 
         const [fetchedStudents, fetchedResults] = await Promise.all([
@@ -151,6 +144,7 @@ export const AdminConsolidatedResultsView: React.FC<AdminConsolidatedResultsView
         if (isMounted) {
           setCohortStudents(fetchedStudents);
           setPaperResults(fetchedResults);
+          setLoadedCohortKey(`${examType}__${selectedBatch}__${selectedSemester}`);
         }
       } catch (err: any) {
         console.error('Error loading consolidated result data:', err);
@@ -166,27 +160,63 @@ export const AdminConsolidatedResultsView: React.FC<AdminConsolidatedResultsView
     return () => {
       isMounted = false;
     };
-  }, [
-    isAuthorizedAdmin,
-    selectedBatch,
-    selectedSemester,
-    examType,
-    selectedPaperIds.join(','),
-  ]);
+  }, [isAuthorizedAdmin, selectedBatch, selectedSemester, examType, candidateExamIdsSignature]);
+
+  const scopedPaperResults =
+    loadedCohortKey && loadedCohortKey === currentCohortKey ? paperResults : [];
+
+  // Qualifying papers ONLY: at least 1 genuine submitted result record required
+  const matchingPapers = useMemo(
+    () =>
+      selectConsolidatedExams({
+        exams,
+        examType,
+        batch: selectedBatch,
+        semester: selectedSemester,
+        results: scopedPaperResults,
+      }),
+    [exams, examType, selectedBatch, selectedSemester, scopedPaperResults]
+  );
+
+  const excludedUnattemptedCount =
+    loadedCohortKey === currentCohortKey && !loading
+      ? Math.max(0, candidateCohortPapers.length - matchingPapers.length)
+      : 0;
+
+  // Reset checked papers to all qualifying papers whenever Exam Type, Batch, Semester, or qualifying list changes
+  const matchingPaperIdsSignature = matchingPapers.map((p) => p.examId).join(',');
+  useEffect(() => {
+    setSelectedPaperIds(matchingPapers.map((p) => p.examId));
+  }, [examType, selectedBatch, selectedSemester, matchingPaperIdsSignature]);
+
+  // Checked qualifying papers chosen by Admin for Consolidated Result viewing, printing, and download
+  const selectedPaperIdSet = useMemo(() => new Set(selectedPaperIds), [selectedPaperIds]);
+  const selectedPapers = useMemo(
+    () => matchingPapers.filter((p) => selectedPaperIdSet.has(p.examId)),
+    [matchingPapers, selectedPaperIdSet]
+  );
 
   const report = useMemo(() => {
-    if (!selectedBatch || !selectedSemester || selectedPapers.length === 0) {
+    if (!selectedBatch || !selectedSemester || selectedPapers.length === 0 || loading) {
       return null;
     }
     return buildConsolidatedReport({
       papers: selectedPapers,
-      results: paperResults,
+      results: scopedPaperResults,
       cohortStudents,
       examType,
       batch: selectedBatch,
       semester: selectedSemester,
     });
-  }, [selectedPapers, paperResults, cohortStudents, examType, selectedBatch, selectedSemester]);
+  }, [
+    selectedPapers,
+    scopedPaperResults,
+    cohortStudents,
+    examType,
+    selectedBatch,
+    selectedSemester,
+    loading,
+  ]);
 
   if (!isAuthorizedAdmin) {
     return null;
@@ -477,45 +507,56 @@ export const AdminConsolidatedResultsView: React.FC<AdminConsolidatedResultsView
                 )}
               </div>
 
-              {matchingPapers.length === 0 ? (
+              {loading ? (
+                <span style={{ fontSize: '0.82rem', color: 'var(--color-slate-500)' }}>
+                  Checking qualifying papers with genuine submitted student attempts...
+                </span>
+              ) : matchingPapers.length === 0 ? (
                 <span style={{ fontSize: '0.82rem', color: '#b45309' }}>
-                  No eligible {examType === 'midterm' ? 'Midterm' : 'Quiz'} papers found for{' '}
-                  {selectedBatch} • {selectedSemester}.
+                  No qualifying {examType === 'midterm' ? 'Midterm' : 'Quiz'} papers with genuine submitted records found for{' '}
+                  {selectedBatch} • {selectedSemester}. (Future/scheduled or unattempted papers are excluded.)
                 </span>
               ) : (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.55rem' }}>
-                  {matchingPapers.map((paper) => {
-                    const isChecked = selectedPaperIdSet.has(paper.examId);
-                    return (
-                      <label
-                        key={paper.examId}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '0.45rem',
-                          padding: '0.4rem 0.75rem',
-                          borderRadius: 'var(--radius-sm)',
-                          border: `1.5px solid ${isChecked ? '#0f2744' : 'var(--color-slate-300)'}`,
-                          backgroundColor: isChecked ? '#eef5fc' : '#ffffff',
-                          color: isChecked ? '#0f2744' : 'var(--color-slate-600)',
-                          fontSize: '0.82rem',
-                          fontWeight: 600,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          onChange={() => togglePaperSelection(paper.examId)}
-                          style={{ width: '15px', height: '15px', cursor: 'pointer' }}
-                        />
-                        <span>{paper.title}</span>
-                        <span style={{ fontSize: '0.72rem', color: 'var(--color-slate-500)' }}>
-                          (Max {paper.maxMarks})
-                        </span>
-                      </label>
-                    );
-                  })}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.55rem' }}>
+                    {matchingPapers.map((paper) => {
+                      const isChecked = selectedPaperIdSet.has(paper.examId);
+                      return (
+                        <label
+                          key={paper.examId}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '0.45rem',
+                            padding: '0.4rem 0.75rem',
+                            borderRadius: 'var(--radius-sm)',
+                            border: `1.5px solid ${isChecked ? '#0f2744' : 'var(--color-slate-300)'}`,
+                            backgroundColor: isChecked ? '#eef5fc' : '#ffffff',
+                            color: isChecked ? '#0f2744' : 'var(--color-slate-600)',
+                            fontSize: '0.82rem',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => togglePaperSelection(paper.examId)}
+                            style={{ width: '15px', height: '15px', cursor: 'pointer' }}
+                          />
+                          <span>{paper.title}</span>
+                          <span style={{ fontSize: '0.72rem', fontWeight: 600, color: 'var(--color-slate-600)' }}>
+                            (Max {paper.maxMarks})
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  {excludedUnattemptedCount > 0 && (
+                    <span style={{ fontSize: '0.76rem', color: '#475569', fontWeight: 600 }}>
+                      Note: {excludedUnattemptedCount} scheduled/unattempted paper(s) with zero genuine submitted attempts were excluded automatically.
+                    </span>
+                  )}
                 </div>
               )}
             </div>
@@ -533,12 +574,20 @@ export const AdminConsolidatedResultsView: React.FC<AdminConsolidatedResultsView
             />
           </Card>
         </div>
+      ) : loading ? (
+        <div className="no-print">
+          <Card>
+            <div style={{ padding: '2.5rem 0', display: 'flex', justifyContent: 'center' }}>
+              <LoadingSpinner text="Compiling verified consolidated cohort results..." />
+            </div>
+          </Card>
+        </div>
       ) : matchingPapers.length === 0 ? (
         <div className="no-print">
           <Card>
             <EmptyState
-              title="No Matching Papers Found"
-              description={`No active or completed ${examType === 'midterm' ? 'Midterm' : 'Quiz'} papers exist for ${selectedBatch} • ${selectedSemester}.`}
+              title="No Qualifying Conducted Papers Found"
+              description={`No ${examType === 'midterm' ? 'Midterm' : 'Quiz'} papers with genuine submitted student attempts exist for ${selectedBatch} • ${selectedSemester}. Future or unattempted papers are excluded.`}
             />
           </Card>
         </div>
@@ -551,14 +600,6 @@ export const AdminConsolidatedResultsView: React.FC<AdminConsolidatedResultsView
               actionLabel="Select All Papers"
               onAction={() => setSelectedPaperIds(matchingPapers.map((p) => p.examId))}
             />
-          </Card>
-        </div>
-      ) : loading ? (
-        <div className="no-print">
-          <Card>
-            <div style={{ padding: '2.5rem 0', display: 'flex', justifyContent: 'center' }}>
-              <LoadingSpinner text="Compiling verified consolidated cohort results..." />
-            </div>
           </Card>
         </div>
       ) : !report || report.rows.length === 0 ? (
@@ -584,7 +625,7 @@ export const AdminConsolidatedResultsView: React.FC<AdminConsolidatedResultsView
               padding: '1.25rem',
               backgroundColor: '#ffffff',
               borderRadius: 'var(--radius-md)',
-              border: '1.5px solid #0f2744',
+              border: '1.75px solid #0f2744',
               boxShadow: 'var(--shadow-sm)',
               gap: '1rem',
               flexWrap: 'wrap',
@@ -602,8 +643,8 @@ export const AdminConsolidatedResultsView: React.FC<AdminConsolidatedResultsView
               <div>
                 <h2
                   style={{
-                    fontSize: '1.35rem',
-                    fontWeight: 800,
+                    fontSize: '1.42rem',
+                    fontWeight: 900,
                     color: '#0f2744',
                     margin: 0,
                     textTransform: 'uppercase',
@@ -612,28 +653,33 @@ export const AdminConsolidatedResultsView: React.FC<AdminConsolidatedResultsView
                 >
                   ROYAL COLLEGE OF NURSING SWAT
                 </h2>
-                <div style={{ fontSize: '0.85rem', fontWeight: 600, color: '#059669', marginTop: '2px' }}>
+                <div style={{ fontSize: '0.88rem', fontWeight: 700, color: '#047857', marginTop: '2px' }}>
                   Affiliated with Khyber Medical University (KMU) Peshawar
                 </div>
-                <div style={{ fontSize: '0.78rem', color: 'var(--color-slate-600)', marginTop: '2px' }}>
+                <div style={{ fontSize: '0.84rem', fontWeight: 700, color: '#0f172a', marginTop: '3px' }}>
                   Official Consolidated Examination Result Master Sheet
                 </div>
               </div>
             </div>
 
-            <div style={{ textAlign: 'right', fontSize: '0.85rem', color: '#0f2744' }}>
+            <div style={{ textAlign: 'right', fontSize: '0.88rem', fontWeight: 600, color: '#0f2744', lineHeight: 1.45 }}>
               <div>
-                <strong>Examination:</strong>{' '}
-                {report.examType === 'midterm' ? 'Midterm Examination' : 'Quiz Examination'}
+                <strong style={{ fontWeight: 800 }}>Examination:</strong>{' '}
+                <span style={{ fontWeight: 700 }}>
+                  {report.examType === 'midterm' ? 'Midterm Examination' : 'Quiz Examination'}
+                </span>
               </div>
               <div>
-                <strong>Subjects ({report.papers.length}):</strong>{' '}
-                {report.papers.map((p) => p.title).join(', ')}
+                <strong style={{ fontWeight: 800 }}>Subjects ({report.papers.length}):</strong>{' '}
+                <span style={{ fontWeight: 700 }}>
+                  {report.papers.map((p) => p.title).join(', ')}
+                </span>
               </div>
               <div>
-                <strong>Cohort:</strong> {report.batch} • {report.semester}
+                <strong style={{ fontWeight: 800 }}>Cohort:</strong>{' '}
+                <span style={{ fontWeight: 700 }}>{report.batch} • {report.semester}</span>
               </div>
-              <div style={{ fontSize: '0.75rem', color: 'var(--color-slate-500)', marginTop: '0.25rem' }}>
+              <div style={{ fontSize: '0.78rem', fontWeight: 600, color: '#334155', marginTop: '0.25rem' }}>
                 Session: {report.academicSession} • Date: {formatPakistanDateTime(report.generatedAtIso)}
               </div>
             </div>
@@ -641,49 +687,59 @@ export const AdminConsolidatedResultsView: React.FC<AdminConsolidatedResultsView
 
           <Card padding="none">
             <TableContainer className="print-table-container" style={{ border: 'none', borderRadius: 'var(--radius-lg)' }}>
-              <Table className="class-results-table">
+              <Table className="consolidated-results-table">
                 <TableHeader>
                   <TableRow style={{ backgroundColor: '#0f2744', color: '#ffffff' }}>
-                    <TableHead style={{ color: '#ffffff', width: '48px' }}>#</TableHead>
-                    <TableHead style={{ color: '#ffffff' }}>KMU Registration #</TableHead>
-                    <TableHead style={{ color: '#ffffff' }}>Candidate Name</TableHead>
-                    <TableHead style={{ color: '#ffffff' }}>Father&apos;s Name</TableHead>
+                    <TableHead style={{ color: '#ffffff', fontWeight: 800, width: '44px' }}>#</TableHead>
+                    <TableHead style={{ color: '#ffffff', fontWeight: 800 }}>KMU Registration #</TableHead>
+                    <TableHead style={{ color: '#ffffff', fontWeight: 800 }}>Candidate Name</TableHead>
+                    <TableHead style={{ color: '#ffffff', fontWeight: 800 }}>Father&apos;s Name</TableHead>
                     {report.papers.map((paper) => (
-                      <TableHead key={paper.examId} style={{ color: '#ffffff', textAlign: 'center' }}>
-                        <div>{paper.title}</div>
-                        <div style={{ fontSize: '0.7rem', fontWeight: 500, color: '#cbd5e1' }}>
+                      <TableHead key={paper.examId} style={{ color: '#ffffff', fontWeight: 800, textAlign: 'center' }}>
+                        <div style={{ fontWeight: 800 }}>{paper.title}</div>
+                        <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#e2e8f0' }}>
                           (Max {paper.maxMarks})
                         </div>
                       </TableHead>
                     ))}
-                    <TableHead style={{ color: '#ffffff', textAlign: 'center' }}>Obtained</TableHead>
-                    <TableHead style={{ color: '#ffffff', textAlign: 'center' }}>Max</TableHead>
-                    <TableHead style={{ color: '#ffffff', textAlign: 'center' }}>Overall %</TableHead>
-                    <TableHead style={{ color: '#ffffff', textAlign: 'center' }}>Grade</TableHead>
+                    <TableHead style={{ color: '#ffffff', fontWeight: 800, textAlign: 'center' }}>Obtained</TableHead>
+                    <TableHead style={{ color: '#ffffff', fontWeight: 800, textAlign: 'center' }}>Max</TableHead>
+                    <TableHead style={{ color: '#ffffff', fontWeight: 800, textAlign: 'center' }}>Overall %</TableHead>
+                    <TableHead style={{ color: '#ffffff', fontWeight: 800, textAlign: 'center' }}>Grade</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {report.rows.map((row) => (
                     <TableRow key={row.studentId}>
-                      <TableCell style={{ fontWeight: 700, color: 'var(--color-slate-500)' }}>
+                      <TableCell style={{ fontWeight: 700, color: '#334155', textAlign: 'center' }}>
                         {row.srNo}
                       </TableCell>
-                      <TableCell style={{ fontFamily: 'monospace', fontWeight: 700, color: '#0f2744', whiteSpace: 'nowrap' }}>
+                      <TableCell style={{ fontFamily: 'monospace', fontWeight: 800, color: '#0f2744', whiteSpace: 'nowrap' }}>
                         {row.kmuRegistrationNo}
                       </TableCell>
-                      <TableCell style={{ fontWeight: 700, color: 'var(--color-slate-900)' }}>
+                      <TableCell style={{ fontWeight: 700, color: '#0f172a' }}>
                         {row.studentName}
                       </TableCell>
-                      <TableCell style={{ color: 'var(--color-slate-700)' }}>
+                      <TableCell style={{ fontWeight: 600, color: '#334155' }}>
                         {row.fatherName}
                       </TableCell>
                       {report.papers.map((paper) => {
                         const cell = row.paperScores[paper.examId];
+                        if (cell?.status === 'absent') {
+                          return (
+                            <TableCell
+                              key={paper.examId}
+                              style={{ textAlign: 'center', fontSize: '0.76rem', color: '#b91c1c', fontWeight: 700 }}
+                            >
+                              Absent
+                            </TableCell>
+                          );
+                        }
                         if (!cell || cell.status === 'not_attempted' || cell.marks === null) {
                           return (
                             <TableCell
                               key={paper.examId}
-                              style={{ textAlign: 'center', fontSize: '0.76rem', color: 'var(--color-slate-400)', fontStyle: 'italic' }}
+                              style={{ textAlign: 'center', fontSize: '0.75rem', color: '#475569', fontWeight: 600, fontStyle: 'italic' }}
                             >
                               Not Attempted
                             </TableCell>
@@ -692,7 +748,7 @@ export const AdminConsolidatedResultsView: React.FC<AdminConsolidatedResultsView
                         return (
                           <TableCell
                             key={paper.examId}
-                            style={{ textAlign: 'center', fontWeight: 700, color: '#0f2744' }}
+                            style={{ textAlign: 'center', fontWeight: 800, color: '#0f2744' }}
                           >
                             {cell.marks}
                           </TableCell>
@@ -701,13 +757,13 @@ export const AdminConsolidatedResultsView: React.FC<AdminConsolidatedResultsView
                       <TableCell style={{ textAlign: 'center', fontWeight: 800, color: '#0f2744' }}>
                         {row.totalObtainedMarks}
                       </TableCell>
-                      <TableCell style={{ textAlign: 'center', color: 'var(--color-slate-600)' }}>
+                      <TableCell style={{ textAlign: 'center', fontWeight: 700, color: '#1e293b' }}>
                         {row.totalMaximumMarks}
                       </TableCell>
                       <TableCell style={{ textAlign: 'center', fontWeight: 800, color: '#047857' }}>
                         {row.overallPercentage.toFixed(2)}%
                       </TableCell>
-                      <TableCell style={{ textAlign: 'center' }}>
+                      <TableCell style={{ textAlign: 'center', fontWeight: 800 }}>
                         <Badge
                           variant={
                             row.grade === 'N/A'
@@ -725,11 +781,11 @@ export const AdminConsolidatedResultsView: React.FC<AdminConsolidatedResultsView
 
                   {/* Totals Row */}
                   <TableRow>
-                    <TableCell style={{ fontWeight: 800, backgroundColor: '#eef5fc' }}>—</TableCell>
+                    <TableCell style={{ fontWeight: 800, backgroundColor: '#eef5fc', color: '#0f172a', textAlign: 'center' }}>—</TableCell>
                     <TableCell style={{ fontWeight: 800, backgroundColor: '#eef5fc', color: '#0f2744' }}>
                       TOTALS
                     </TableCell>
-                    <TableCell style={{ fontWeight: 700, backgroundColor: '#eef5fc' }}>
+                    <TableCell style={{ fontWeight: 800, backgroundColor: '#eef5fc', color: '#0f172a' }}>
                       Candidates: {report.rows.length}
                     </TableCell>
                     <TableCell style={{ backgroundColor: '#eef5fc' }} />
@@ -744,13 +800,13 @@ export const AdminConsolidatedResultsView: React.FC<AdminConsolidatedResultsView
                     <TableCell style={{ textAlign: 'center', fontWeight: 800, backgroundColor: '#eef5fc', color: '#0f2744' }}>
                       {report.totals.grandTotalObtained}
                     </TableCell>
-                    <TableCell style={{ textAlign: 'center', fontWeight: 700, backgroundColor: '#eef5fc', color: 'var(--color-slate-700)' }}>
+                    <TableCell style={{ textAlign: 'center', fontWeight: 800, backgroundColor: '#eef5fc', color: '#0f172a' }}>
                       {report.totals.grandTotalMaximum}
                     </TableCell>
                     <TableCell style={{ textAlign: 'center', fontWeight: 800, backgroundColor: '#eef5fc', color: '#047857' }}>
                       {report.totals.cohortOverallPercentage.toFixed(2)}%
                     </TableCell>
-                    <TableCell style={{ textAlign: 'center', fontWeight: 800, backgroundColor: '#eef5fc' }}>
+                    <TableCell style={{ textAlign: 'center', fontWeight: 800, backgroundColor: '#eef5fc', color: '#0f172a' }}>
                       {report.totals.cohortGrade}
                     </TableCell>
                   </TableRow>
@@ -767,32 +823,32 @@ export const AdminConsolidatedResultsView: React.FC<AdminConsolidatedResultsView
               gap: '2rem',
               marginTop: '1.5rem',
               paddingTop: '2rem',
-              borderTop: '1px solid var(--color-slate-300)',
+              borderTop: '1.5px solid var(--color-slate-400)',
               textAlign: 'center',
             }}
           >
             <div>
-              <div style={{ height: '40px', borderBottom: '1px dashed var(--color-slate-400)', width: '80%', margin: '0 auto' }} />
-              <div style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--color-slate-800)', marginTop: '0.4rem' }}>
+              <div style={{ height: '40px', borderBottom: '1.5px dashed var(--color-slate-500)', width: '80%', margin: '0 auto' }} />
+              <div style={{ fontSize: '0.88rem', fontWeight: 800, color: '#0f172a', marginTop: '0.45rem' }}>
                 Course Instructor / Examiner
               </div>
-              <div style={{ fontSize: '0.75rem', color: 'var(--color-slate-500)' }}>Royal College of Nursing Swat</div>
+              <div style={{ fontSize: '0.78rem', fontWeight: 600, color: '#334155' }}>Royal College of Nursing Swat</div>
             </div>
 
             <div>
-              <div style={{ height: '40px', borderBottom: '1px dashed var(--color-slate-400)', width: '80%', margin: '0 auto' }} />
-              <div style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--color-slate-800)', marginTop: '0.4rem' }}>
+              <div style={{ height: '40px', borderBottom: '1.5px dashed var(--color-slate-500)', width: '80%', margin: '0 auto' }} />
+              <div style={{ fontSize: '0.88rem', fontWeight: 800, color: '#0f172a', marginTop: '0.45rem' }}>
                 IT Incharge
               </div>
-              <div style={{ fontSize: '0.75rem', color: 'var(--color-slate-500)' }}>Royal College of Nursing Swat</div>
+              <div style={{ fontSize: '0.78rem', fontWeight: 600, color: '#334155' }}>Royal College of Nursing Swat</div>
             </div>
 
             <div>
-              <div style={{ height: '40px', borderBottom: '1px dashed var(--color-slate-400)', width: '80%', margin: '0 auto' }} />
-              <div style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--color-slate-800)', marginTop: '0.4rem' }}>
+              <div style={{ height: '40px', borderBottom: '1.5px dashed var(--color-slate-500)', width: '80%', margin: '0 auto' }} />
+              <div style={{ fontSize: '0.88rem', fontWeight: 800, color: '#0f172a', marginTop: '0.45rem' }}>
                 Principal
               </div>
-              <div style={{ fontSize: '0.75rem', color: 'var(--color-slate-500)' }}>Royal College of Nursing Swat</div>
+              <div style={{ fontSize: '0.78rem', fontWeight: 600, color: '#334155' }}>Royal College of Nursing Swat</div>
             </div>
           </div>
         </div>

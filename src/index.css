@@ -794,9 +794,35 @@ input, select, textarea {
   .attendance-sheet-table th:nth-child(4), .attendance-sheet-table td:nth-child(4) { width: 22% !important; }
   .attendance-sheet-table th:nth-child(5), .attendance-sheet-table td:nth-child(5) { width: 25% !important; }
 
+  /* Consolidated Results Dynamic Print Table Styling (high print contrast & clean hierarchy) */
+  .a4-print-sheet .consolidated-results-table {
+    table-layout: auto !important;
+    font-size: 8pt !important;
+    line-height: 1.25 !important;
+  }
+  .a4-print-sheet .consolidated-results-table th {
+    padding: 4px 3px !important;
+    font-size: 7.6pt !important;
+    font-weight: 800 !important;
+    color: #ffffff !important;
+    background-color: #0f2744 !important;
+    border: 1px solid #64748b !important;
+  }
+  .a4-print-sheet .consolidated-results-table td {
+    padding: 3.5px 3px !important;
+    font-size: 7.8pt !important;
+    color: #0f172a !important;
+    border: 1px solid #94a3b8 !important;
+  }
+  .consolidated-results-table th:nth-child(1), .consolidated-results-table td:nth-child(1) { width: 32px !important; text-align: center !important; font-weight: 700 !important; }
+  .consolidated-results-table th:nth-child(2), .consolidated-results-table td:nth-child(2) { text-align: left !important; font-family: monospace !important; font-weight: 800 !important; color: #0f2744 !important; }
+  .consolidated-results-table th:nth-child(3), .consolidated-results-table td:nth-child(3) { text-align: left !important; font-weight: 700 !important; color: #0f172a !important; }
+  .consolidated-results-table th:nth-child(4), .consolidated-results-table td:nth-child(4) { text-align: left !important; font-weight: 600 !important; }
+
   /* Compact Badges in Print */
   .a4-print-sheet .badge,
-  .class-results-table span {
+  .class-results-table span,
+  .consolidated-results-table span {
     padding: 1px 3px !important;
     font-size: 6.8pt !important;
     display: inline-block !important;

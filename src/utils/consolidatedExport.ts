@@ -45,6 +45,9 @@ export function exportConsolidatedResultsToExcel(report: ConsolidatedResultRepor
   for (const row of report.rows) {
     const paperCells: Array<string | number> = report.papers.map((p) => {
       const cell = row.paperScores[p.examId];
+      if (cell?.status === 'absent') {
+        return 'Absent';
+      }
       if (!cell || cell.status === 'not_attempted' || cell.marks === null) {
         return 'Not Attempted';
       }
@@ -187,8 +190,8 @@ export async function exportConsolidatedResultsToPdf(
     // Official gggg-style bordered college header box
     doc.setFillColor(255, 255, 255);
     doc.setDrawColor(15, 39, 68);
-    doc.setLineWidth(0.45);
-    doc.roundedRect(10, 6.5, pageWidth - 20, 22, 2, 2, 'FD');
+    doc.setLineWidth(0.55);
+    doc.roundedRect(10, 6.5, pageWidth - 20, 22.5, 2, 2, 'FD');
 
     if (logoDataUrl) {
       doc.addImage(logoDataUrl, 'PNG', 13, 9.5, 16, 16);
@@ -196,34 +199,40 @@ export async function exportConsolidatedResultsToPdf(
     const textX = logoDataUrl ? 32 : 14;
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(13.5);
+    doc.setFontSize(14.5);
     doc.setTextColor(15, 39, 68);
-    doc.text('ROYAL COLLEGE OF NURSING SWAT', textX, 13);
+    doc.text('ROYAL COLLEGE OF NURSING SWAT', textX, 13.2);
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.5);
-    doc.setTextColor(5, 150, 105);
-    doc.text('Affiliated with Khyber Medical University (KMU) Peshawar', textX, 18);
+    doc.setFontSize(8.8);
+    doc.setTextColor(4, 120, 87);
+    doc.text('Affiliated with Khyber Medical University (KMU) Peshawar', textX, 18.2);
 
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
-    doc.setTextColor(71, 85, 105);
-    doc.text('CONSOLIDATED EXAMINATION RESULT MASTER SHEET', textX, 23);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.4);
+    doc.setTextColor(15, 23, 42);
+    doc.text('CONSOLIDATED EXAMINATION RESULT MASTER SHEET', textX, 23.4);
 
     const rightX = pageWidth - 13.5;
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.5);
+    doc.setFontSize(9.2);
     doc.setTextColor(15, 39, 68);
-    doc.text(`${examTypeLabel}`, rightX, 12, { align: 'right' });
+    doc.text(`${examTypeLabel}`, rightX, 12.2, { align: 'right' });
 
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.8);
-    doc.text(`Papers (${report.papers.length}): ${trimmedPapers}`, rightX, 16.5, { align: 'right' });
-    doc.text(`Cohort: ${report.batch} • ${report.semester}   |   Session: ${report.academicSession}`, rightX, 21, { align: 'right' });
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`Papers (${report.papers.length}): ${trimmedPapers}`, rightX, 16.8, { align: 'right' });
 
-    doc.setFontSize(7.2);
-    doc.setTextColor(100, 116, 139);
-    doc.text(`Generated: ${generatedLabel}`, rightX, 25.2, { align: 'right' });
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.2);
+    doc.setTextColor(15, 39, 68);
+    doc.text(`Cohort: ${report.batch} • ${report.semester}   |   Session: ${report.academicSession}`, rightX, 21.3, { align: 'right' });
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.4);
+    doc.setTextColor(51, 65, 85);
+    doc.text(`Generated: ${generatedLabel}`, rightX, 25.6, { align: 'right' });
   };
 
   drawHeader();
@@ -247,6 +256,9 @@ export async function exportConsolidatedResultsToPdf(
     row.fatherName,
     ...report.papers.map((p) => {
       const cell = row.paperScores[p.examId];
+      if (cell?.status === 'absent') {
+        return 'Absent';
+      }
       if (!cell || cell.status === 'not_attempted' || cell.marks === null) {
         return 'Not Attempted';
       }
@@ -287,35 +299,35 @@ export async function exportConsolidatedResultsToPdf(
   );
 
   const columnStyles: Record<number, any> = {
-    0: { halign: 'center', cellWidth: 8 },
-    1: { halign: 'left', cellWidth: 30 },
-    2: { halign: 'left', cellWidth: nameFatherShare },
-    3: { halign: 'left', cellWidth: nameFatherShare },
-    [totalColumns - 4]: { halign: 'center', fontStyle: 'bold', cellWidth: 14 },
-    [totalColumns - 3]: { halign: 'center', cellWidth: 11 },
-    [totalColumns - 2]: { halign: 'center', fontStyle: 'bold', cellWidth: 15 },
-    [totalColumns - 1]: { halign: 'center', fontStyle: 'bold', cellWidth: 11 },
+    0: { halign: 'center', fontStyle: 'bold', cellWidth: 8 },
+    1: { halign: 'left', fontStyle: 'bold', cellWidth: 30, textColor: [15, 39, 68] },
+    2: { halign: 'left', fontStyle: 'bold', cellWidth: nameFatherShare, textColor: [15, 23, 42] },
+    3: { halign: 'left', fontStyle: 'normal', cellWidth: nameFatherShare, textColor: [30, 41, 59] },
+    [totalColumns - 4]: { halign: 'center', fontStyle: 'bold', cellWidth: 14, textColor: [15, 39, 68] },
+    [totalColumns - 3]: { halign: 'center', fontStyle: 'bold', cellWidth: 11, textColor: [30, 41, 59] },
+    [totalColumns - 2]: { halign: 'center', fontStyle: 'bold', cellWidth: 15, textColor: [4, 120, 87] },
+    [totalColumns - 1]: { halign: 'center', fontStyle: 'bold', cellWidth: 11, textColor: [15, 23, 42] },
   };
   for (let i = 4; i < totalColumns - 4; i++) {
-    columnStyles[i] = { halign: 'center', cellWidth: paperWidth };
+    columnStyles[i] = { halign: 'center', fontStyle: 'bold', cellWidth: paperWidth, textColor: [15, 39, 68] };
   }
 
   autoTable(doc, {
     head: [headRow],
     body: bodyRows,
     foot: footRows,
-    startY: 31,
+    startY: 31.5,
     tableWidth: printableWidth,
-    margin: { top: 31, left: 10, right: 10, bottom: 26 },
+    margin: { top: 31.5, left: 10, right: 10, bottom: 26 },
     theme: 'grid',
     showHead: 'everyPage',
     showFoot: 'lastPage',
     rowPageBreak: 'avoid',
     styles: {
-      fontSize: report.papers.length > 6 ? 6.5 : 7.5,
-      cellPadding: 1.5,
-      lineColor: [203, 213, 225],
-      lineWidth: 0.2,
+      fontSize: report.papers.length > 6 ? 6.8 : 7.8,
+      cellPadding: 1.6,
+      lineColor: [148, 163, 184],
+      lineWidth: 0.25,
       textColor: [15, 23, 42],
       valign: 'middle',
       overflow: 'linebreak',
@@ -324,12 +336,14 @@ export async function exportConsolidatedResultsToPdf(
       fillColor: [15, 39, 68],
       textColor: [255, 255, 255],
       fontStyle: 'bold',
+      fontSize: report.papers.length > 6 ? 7 : 8,
       halign: 'center',
     },
     footStyles: {
       fillColor: [238, 245, 252],
       textColor: [15, 39, 68],
       fontStyle: 'bold',
+      fontSize: report.papers.length > 6 ? 7 : 8,
       halign: 'center',
     },
     alternateRowStyles: {
@@ -337,9 +351,14 @@ export async function exportConsolidatedResultsToPdf(
     },
     columnStyles,
     didParseCell: (data) => {
-      if (data.section === 'body' && data.cell.raw === 'Not Attempted') {
-        data.cell.styles.textColor = [148, 163, 184];
-        data.cell.styles.fontStyle = 'italic';
+      if (data.section === 'body') {
+        if (data.cell.raw === 'Absent') {
+          data.cell.styles.textColor = [185, 28, 28];
+          data.cell.styles.fontStyle = 'bold';
+        } else if (data.cell.raw === 'Not Attempted') {
+          data.cell.styles.textColor = [71, 85, 105];
+          data.cell.styles.fontStyle = 'bolditalic';
+        }
       }
     },
     didDrawPage: (data) => {
@@ -355,23 +374,23 @@ export async function exportConsolidatedResultsToPdf(
     doc.setPage(p);
     if (p === totalPages) {
       const sigLineY = pageHeight - 15;
-      doc.setDrawColor(148, 163, 184);
-      doc.setLineWidth(0.3);
+      doc.setDrawColor(71, 85, 105);
+      doc.setLineWidth(0.35);
       doc.line(18, sigLineY, 72, sigLineY);
       doc.line(pageWidth / 2 - 27, sigLineY, pageWidth / 2 + 27, sigLineY);
       doc.line(pageWidth - 72, sigLineY, pageWidth - 18, sigLineY);
 
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8);
-      doc.setTextColor(30, 41, 59);
+      doc.setFontSize(8.5);
+      doc.setTextColor(15, 23, 42);
       doc.text('Course Instructor / Examiner', 45, sigLineY + 4, { align: 'center' });
       doc.text('IT Incharge', pageWidth / 2, sigLineY + 4, { align: 'center' });
       doc.text('Principal', pageWidth - 45, sigLineY + 4, { align: 'center' });
     }
 
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.2);
-    doc.setTextColor(100, 116, 139);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(51, 65, 85);
     doc.text(
       `Royal College of Nursing Swat • Consolidated Academic Result • Page ${p} of ${totalPages}`,
       pageWidth / 2,
