@@ -62,6 +62,10 @@ export const StudentExamsPage: React.FC = () => {
   const isExamLockedRef = useRef(false);
   const isLockingTabSwitchRef = useRef(false);
   const examQuestionsRef = useRef<Omit<Question, 'correctAnswer' | 'explanation'>[]>([]);
+  // Always points to the latest handleFinalSubmit so the countdown timer never calls a stale closure
+  // (a stale closure had empty examQuestions and submitted an empty answers map on timeout).
+  const handleFinalSubmitRef = useRef<((forceOnTimeout?: boolean) => Promise<void>) | null>(null);
+  const timeoutRetryCountRef = useRef(0);
 
   const [exams, setExams] = useState<Exam[]>([]);
   const [activeTab, setActiveTab] = useState('all');
@@ -424,7 +428,7 @@ export const StudentExamsPage: React.FC = () => {
             // Trigger automatic submission only if attempt is NOT locked
             setTimeout(() => {
               if (!hasSubmittedRef.current && !isSubmittingRef.current && !isExamLockedRef.current) {
-                handleFinalSubmit(true);
+                handleFinalSubmitRef.current?.(true);
               }
             }, 0);
             return 0;
@@ -710,6 +714,7 @@ export const StudentExamsPage: React.FC = () => {
     setExamSubmitted(false);
     isSubmittingRef.current = false;
     hasSubmittedRef.current = false;
+    timeoutRetryCountRef.current = 0;
     setExamScoreSummary(null);
     setSubmissionError(null);
     setIsLoadingQuestions(true);
@@ -1024,9 +1029,16 @@ export const StudentExamsPage: React.FC = () => {
         // best-effort
       }
 
+      // Use the latest loaded session questions (ref fallback guards against any stale render state)
+      const questionsForSubmit = examQuestions.length > 0 ? examQuestions : examQuestionsRef.current;
+      if (questionsForSubmit.length === 0 && Object.keys(finalSelected).length > 0) {
+        // Never submit an empty answers map while the student has saved MCQ selections
+        throw new Error('Examination questions are not ready yet. Your answers are saved; retrying submission...');
+      }
+
       // Normalize MCQ answers prioritizing stable q.id first and avoiding overlapping numeric keys
       const { normalizedMcqAnswers, answeredCount } = buildNormalizedMcqAnswers(
-        examQuestions,
+        questionsForSubmit,
         finalSelected
       );
 
@@ -1072,7 +1084,7 @@ export const StudentExamsPage: React.FC = () => {
         grade: result.grade || '',
         status: hasWritten ? 'pending' : (result.status || 'graded'),
         answersCount: (result.answeredMCQs ?? answeredCount) + writtenAnsweredCount,
-        totalQuestions: examQuestions.length + writtenQuestions.length,
+        totalQuestions: questionsForSubmit.length + writtenQuestions.length,
         correctCount: result.correctCount ?? result.correctMCQs,
         incorrectCount: result.incorrectMCQs,
       });
@@ -1094,6 +1106,16 @@ export const StudentExamsPage: React.FC = () => {
       setSubmissionError(
         err?.message || 'Failed to submit examination answers. Please check your internet connection and click retry.'
       );
+      // Timeout auto-submission: answers remain in refs/localStorage; retry a few times with backoff
+      if (forceOnTimeout === true && timeoutRetryCountRef.current < 3) {
+        timeoutRetryCountRef.current += 1;
+        const delayMs = 5000 * timeoutRetryCountRef.current;
+        setTimeout(() => {
+          if (!hasSubmittedRef.current && !isSubmittingRef.current && !isExamLockedRef.current) {
+            handleFinalSubmitRef.current?.(true);
+          }
+        }, delayMs);
+      }
     } finally {
       if (hasSubmittedRef.current) {
         isSubmittingRef.current = false;
@@ -1102,6 +1124,7 @@ export const StudentExamsPage: React.FC = () => {
       }
     }
   };
+  handleFinalSubmitRef.current = handleFinalSubmit;
 
   const formatTimer = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
@@ -1735,7 +1758,7 @@ export const StudentExamsPage: React.FC = () => {
               <Button
                 variant="danger"
                 size="sm"
-                onClick={() => handleFinalSubmit(false)}
+                onClick={() => handleFinalSubmit(timeLeftSeconds <= 0)}
                 disabled={isSubmitting}
               >
                 {isSubmitting ? 'Retrying...' : 'Retry Submit'}

@@ -169,6 +169,16 @@ export function gradeExamSubmission(
     };
   }
 
+  // When the submission carries question-ID keys, resolve strictly by ID so an unanswered
+  // question never falls back to a numeric/order key belonging to another (shuffled) question.
+  const isPresent = (v: unknown) =>
+    v !== undefined && v !== null && String(v).trim() !== '' && v !== -1 && v !== '-1';
+  const strictIdLookup = Boolean(
+    answers &&
+      typeof answers === 'object' &&
+      questions.some((q) => q?.id && isPresent(answers[q.id]))
+  );
+
   for (let i = 0; i < questions.length; i++) {
     const q = questions[i];
     const rawMarks = Number(q.marks);
@@ -178,7 +188,9 @@ export function gradeExamSubmission(
     // Resolve student answer by Question ID, or by index / order / prefixed fallbacks
     let submittedAnswer: any = undefined;
 
-    if (answers && typeof answers === 'object') {
+    if (strictIdLookup && q.id) {
+      submittedAnswer = answers[q.id];
+    } else if (answers && typeof answers === 'object') {
       const candidateKeys = [
         q.id,
         i,
